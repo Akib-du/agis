@@ -1,0 +1,81 @@
+package com.agis.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.locationtech.jts.geom.*
+import java.util.UUID
+
+data class GisFeature(val id:String=UUID.randomUUID().toString(), var geometry:Geometry,
+                      val attributes:LinkedHashMap<String,String> = linkedMapOf())
+data class GisLayer(val id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
+                    val features:MutableList<GisFeature> = mutableListOf(), var visible:Boolean=true,
+                    var crs:String="EPSG:4326")
+
+object GeoJson {
+    private val gf=GeometryFactory()
+    fun parse(s:String,name:String):GisLayer {
+        val root=JSONObject(s)
+        val fs=if(root.optString("type")=="Feature") JSONArray().put(root) else root.optJSONArray("features") ?: error("Expected FeatureCollection")
+        val out=mutableListOf<GisFeature>()
+        for(i in 0 until fs.length()) {
+            val f=fs.getJSONObject(i); val g=f.optJSONObject("geometry") ?: continue
+            val props=f.optJSONObject("properties") ?: JSONObject(); val attrs=linkedMapOf<String,String>()
+            val it=props.keys(); while(it.hasNext()){val k=it.next();attrs[k]=props.opt(k)?.toString() ?: ""}
+            out.add(GisFeature(f.opt("id")?.toString() ?: UUID.randomUUID().toString(),readGeometry(g),attrs))
+        }
+        return GisLayer(name=name,geometryType=out.firstOrNull()?.geometry?.geometryType ?: "Geometry",features=out)
+    }
+    fun encode(l:GisLayer):String {
+        val fs=JSONArray()
+        l.features.forEach { f ->
+            val p=JSONObject();f.attributes.forEach{(k,v)->p.put(k,v)}
+            fs.put(JSONObject().put("type","Feature").put("id",f.id).put("geometry",writeGeometry(f.geometry)).put("properties",p))
+        }
+        return JSONObject().put("type","FeatureCollection").put("features",fs).toString(2)
+    }
+    private fun readGeometry(o:JSONObject):Geometry {
+        val t=o.getString("type");val a=o.optJSONArray("coordinates")
+        fun c(j:JSONArray)=Coordinate(j.getDouble(0),j.getDouble(1))
+        fun cs(j:JSONArray)=Array(j.length()){c(j.getJSONArray(it))}
+        fun poly(j:JSONArray):Polygon {
+            val shell=gf.createLinearRing(cs(j.getJSONArray(0)))
+            val holes=Array(j.length()-1){gf.createLinearRing(cs(j.getJSONArray(it+1)))}
+            return gf.createPolygon(shell,holes)
+        }
+        return when(t) {
+            "Point"->gf.createPoint(c(a!!))
+            "MultiPoint"->gf.createMultiPointFromCoords(cs(a!!))
+            "LineString"->gf.createLineString(cs(a!!))
+            "MultiLineString"->gf.createMultiLineString(Array(a!!.length()){gf.createLineString(cs(a.getJSONArray(it)))})
+            "Polygon"->poly(a!!)
+            "MultiPolygon"->gf.createMultiPolygon(Array(a!!.length()){poly(a.getJSONArray(it))})
+            else->error("Unsupported geometry $t")
+        }
+    }
+    private fun writeGeometry(g:Geometry):JSONObject {
+        fun cj(c:Coordinate)=JSONArray().put(c.x).put(c.y)
+        fun ca(cs:Array<Coordinate>)=JSONArray().also{a->cs.forEach{a.put(cj(it))}}
+        return when(g) {
+            is Point->JSONObject().put("type","Point").put("coordinates",cj(g.coordinate))
+            is MultiPoint->JSONObject().put("type","MultiPoint").put("coordinates",JSONArray().also{a->(0 until g.numGeometries).forEach{a.put(cj(g.getGeometryN(it).coordinate))}})
+            is LineString->JSONObject().put("type","LineString").put("coordinates",ca(g.coordinates))
+            is Polygon->JSONObject().put("type","Polygon").put("coordinates",JSONArray().also{a->a.put(ca(g.exteriorRing.coordinates));for(i in 0 until g.numInteriorRing)a.put(ca(g.getInteriorRingN(i).coordinates))})
+            is MultiLineString->JSONObject().put("type","MultiLineString").put("coordinates",JSONArray().also{a->(0 until g.numGeometries).forEach{a.put(ca(g.getGeometryN(it).coordinates))}})
+            is MultiPolygon->JSONObject().put("type","MultiPolygon").put("coordinates",JSONArray().also{a->(0 until g.numGeometries).forEach{a.put(writeGeometry(g.getGeometryN(it)).getJSONArray("coordinates"))}})
+            else->error("Unsupported export ${g.geometryType}")
+        }
+    }
+}
+
+
+/** A georeferenced image preview displayed as a MapLibre image/raster overlay. */
+data class GisRasterLayer(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String,
+    val pngPath: String,
+    val topLeftLon: Double, val topLeftLat: Double,
+    val topRightLon: Double, val topRightLat: Double,
+    val bottomRightLon: Double, val bottomRightLat: Double,
+    val bottomLeftLon: Double, val bottomLeftLat: Double,
+    var visible: Boolean = true
+)

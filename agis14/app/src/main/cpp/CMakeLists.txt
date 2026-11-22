@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(agis_gdal_jni LANGUAGES CXX)
+find_package(GDAL CONFIG REQUIRED)
+add_library(agis_gdal SHARED gdal_jni.cpp)
+target_compile_features(agis_gdal PRIVATE cxx_std_17)
+target_link_libraries(agis_gdal PRIVATE GDAL::GDAL)
