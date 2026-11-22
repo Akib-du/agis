@@ -56,10 +56,12 @@ jobs:
             -o "$RUNNER_TEMP/gdal-prefix.tgz"
           tar -xzf "$RUNNER_TEMP/gdal-prefix.tgz" -C "$RUNNER_TEMP/gdal"
           P="$RUNNER_TEMP/gdal/arm64-android-gis"
-          test -s "$P/share/gdal/GDALConfig.cmake"
-          test -s "$P/share/proj/proj-config.cmake"
-          test -s "$P/include/sqlite3.h"
-          test -s "$P/lib/libsqlite3.a"
+          # Validate the actual installed runtime prefix, not CMake package files
+          # that are not required by this JNI-based app build.
+          test -s "$P/include/gdal.h"
+          test -s "$P/lib/libgdal.so"
+          test -d "$P/share/gdal"
+          test -d "$P/share/proj"
           echo "GDAL_PREFIX=$P" >> "$GITHUB_ENV"
           mkdir -p agis14/app/src/main/assets/gdal-data agis14/app/src/main/assets/proj-data
           cp -a "$P/share/gdal/." agis14/app/src/main/assets/gdal-data/
