@@ -77,6 +77,28 @@ jobs:
             -o agis14/app/wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
           python -m zipfile -t agis14/app/wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
 
+      - name: Download and validate saved Android Rasterio wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p agis14/app/wheels
+          RASTERIO_WHEEL=agis14/app/wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 5 \
+            "https://github.com/Akib-du/GDAL/releases/download/android-rasterio-1.4.3-cp313/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl" \
+            -o "$RASTERIO_WHEEL"
+          echo "7e97fae872fb62fefa8470fe44d4921071e876acd97d408891ff04155c76f7af  $RASTERIO_WHEEL" | sha256sum --check -
+          python -m zipfile -t "$RASTERIO_WHEEL"
+          python - <<'PY'
+          import zipfile
+          wheel = "agis14/app/wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl"
+          with zipfile.ZipFile(wheel) as z:
+              names = z.namelist()
+              extensions = [n for n in names if n.startswith("rasterio/") and n.endswith(".so")]
+              assert extensions, "Rasterio wheel contains no Android extension modules"
+              assert any(n.endswith(".dist-info/METADATA") for n in names), "Wheel metadata missing"
+              print(f"Validated Rasterio wheel: {len(extensions)} native extension modules")
+          PY
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:
