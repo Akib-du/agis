@@ -133,6 +133,30 @@ jobs:
               print(f"Validated Rasterio wheel: {len(extensions)} native extension modules")
           PY
 
+      - name: Download and verify GDAL 3.12.4 Python bindings (osgeo) wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p agis14/app/wheels
+          GDAL_WHEEL=agis14/app/wheels/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 5 \
+            "https://github.com/Akib-du/GDAL/releases/download/android-gdal-python-3.12.4-cp313/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl" \
+            -o "$GDAL_WHEEL"
+          echo "e7223c2d9b87c4c7272da6519f9dcb37f001cbee44f970f04679f1e0b56dd584  $GDAL_WHEEL" | sha256sum --check -
+          python -m zipfile -t "$GDAL_WHEEL"
+          python - "$GDAL_WHEEL" <<'PY'
+          import sys, zipfile
+          wheel = sys.argv[1]
+          with zipfile.ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+              for module in ("osgeo/gdal.py", "osgeo/ogr.py", "osgeo/osr.py", "osgeo/gdal_array.py"):
+                  assert module in names, f"Missing GDAL binding: {module}"
+              native = [name for name in names if name.startswith("osgeo/") and name.endswith(".so")]
+              for prefix in ("_gdal.", "_ogr.", "_osr.", "_gdal_array."):
+                  assert any(name.rsplit("/", 1)[-1].startswith(prefix) for name in native), f"Missing {prefix} extension"
+              print(f"Validated GDAL Python bindings: {len(native)} native osgeo modules")
+          PY
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -183,8 +207,11 @@ jobs:
           lines += errors
           report.write_text("\n".join(lines) + "\n")
           print(report.read_text())
+          assert not missing and not errors, report.read_text()
           assert "libgdal.so" in packaged, "libgdal.so missing from APK"
           assert any(p.name.startswith("_base.cpython-313") for p in python_native), "Rasterio native extensions missing"
+          assert any(p.name.startswith("_gdal.cpython-313") for p in python_native), "GDAL/osgeo native bindings missing"
+          assert any(p.name.startswith("_gdal_array.cpython-313") for p in python_native), "GDAL NumPy array binding missing"
           PY
 
       - name: Upload debug APK
