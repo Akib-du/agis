@@ -83,6 +83,17 @@ jobs:
             install -m 755 "$LIB" "$DEST/$NAME"
             copied=$((copied + 1))
           done
+          # Some GDAL dependency libraries use nonstandard install subdirectories or
+          # versioned filenames. Resolve their exact SONAMEs across the full prefix.
+          for DEP in libcurl-d.so libpng16d.so libqhull_rd.so libtiffd.so; do
+            FOUND="$(find "$P" \\( -type f -o -type l \\) \\( -name "$DEP" -o -name "$DEP.*" \\) -print -quit)"
+            if [[ -z "$FOUND" ]]; then
+              echo "Required GDAL dependency not found in prefix: $DEP"
+              find "$P" -iname "*${DEP#lib}*" -print | head -30 || true
+              exit 1
+            fi
+            install -m 755 "$FOUND" "$DEST/$DEP"
+          done
           NDK_CXX="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android" -name libc++_shared.so -type f | head -n 1)"
           test -n "$NDK_CXX"
           install -m 755 "$NDK_CXX" "$DEST/libc++_shared.so"
