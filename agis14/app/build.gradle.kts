@@ -5,8 +5,9 @@ plugins {
 
 val vcpkgRoot = System.getenv("VCPKG_ROOT") ?: "../vcpkg"
 val vcpkgInstalledDir = file("$vcpkgRoot/installed/agis-arm64-android").absolutePath
-// The vcpkg GDAL port installs its package config in the lowercase share/gdal directory.
+// vcpkg relocates the GDAL and PROJ CMake package configs into share/gdal and share/proj.
 val gdalConfigDir = file("$vcpkgInstalledDir/share/gdal").absolutePath
+val projConfigDir = file("$vcpkgInstalledDir/share/proj").absolutePath
 
 android {
     namespace = "com.agis.app"
@@ -23,10 +24,12 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // Point CMake directly to the config exported by vcpkg's GDAL port.
+                // GDAL's config calls find_dependency(PROJ), so both package directories
+                // must be explicit for Android CMake to resolve the vcpkg exports.
                 arguments += listOf(
                     "-DCMAKE_PREFIX_PATH=$vcpkgInstalledDir",
-                    "-DGDAL_DIR=$gdalConfigDir"
+                    "-DGDAL_DIR=$gdalConfigDir",
+                    "-DPROJ_DIR=$projConfigDir"
                 )
             }
         }
