@@ -1,12 +1,12 @@
 # aGIS Mobile — Android GIS development source 1.5.0
 
-This is an Android Studio source project for aGIS Mobile. The interface follows the supplied GeoLite Mobile reference: a green top bar, left layer contents, a large map canvas, a basemap selector and map properties in the upper-right, a select control, and a five-tab bottom navigation bar.
+This is an Android Studio source project for aGIS Mobile. The current integration milestone packages embedded CPython 3.13 + NumPy 2.3.2 and the prebuilt native GDAL 3.12.4 / PROJ Android ARM64 runtime. The interface follows the supplied GeoLite Mobile reference: a green top bar, left layer contents, a large map canvas, a basemap selector and map properties in the upper-right, a select control, and a five-tab bottom navigation bar.
 
 **This is a development source package, not a tested release.** No APK is included. The current environment does not contain the Android SDK/Gradle toolchain, so a full Android compile and device test could not be run here.
 
 ## Build a debug APK
 
-The included GitHub Actions workflow is `.github/workflows/android.yml`.
+The included GitHub Actions workflow is `.github/workflows/build-android.yml`. It downloads the previously built GDAL Android prefix and NumPy Android wheel from the `Akib-du/GDAL` releases; it does not rebuild GDAL or NumPy.
 
 1. Upload the contents of this folder to a GitHub repository (keep `settings.gradle.kts` at the repository root).
 2. Push to `main` or `master`, or manually run **Build aGIS APK** from the Actions tab.
@@ -86,3 +86,4 @@ Device location accuracy and availability depend on Android permissions, the dev
 - The updated `gdal_jni.cpp` passed a local C++17 syntax-only compile and linked into a desktop JNI shared library against the container's installed GDAL headers/libraries and JDK JNI headers.
 - The desktop JNI library was exercised with a synthetic WGS84 GeoTIFF: it returned the expected four-corner WGS84 extent and generated a valid RGBA PNG preview. A synthetic projected GeoPackage was also opened through OGR and its UTM point geometry was transformed to WGS84 with its attribute field preserved. These are desktop native-engine tests, not Android runtime tests.
 - Android Kotlin/API compilation, GDAL Android cross-compilation, APK packaging, and runtime behaviour still require verification in Android Studio or the included GitHub Actions workflow and then on a device.
+\n\n## Current Android packaging validation\n\nThe GitHub Actions build is the verification gate for Android packaging: it must download the persistent GDAL prefix and NumPy wheel, compile the JNI library, package CPython/NumPy and produce the ARM64 debug APK. Until that workflow succeeds and the APK is installed on a physical Android device, device-level runtime behaviour is not claimed.\n
