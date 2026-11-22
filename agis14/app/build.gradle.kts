@@ -18,17 +18,20 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+        externalNativeBuild {
+            cmake {
+                // vcpkg packages for the custom Android ARM64 triplet.
+                arguments += listOf(
+                    "-DCMAKE_PREFIX_PATH=$vcpkgRoot/installed/agis-arm64-android"
+                )
+            }
+        }
     }
 
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
-            // Gradle supplies the Android NDK toolchain. CMake only needs
-            // the prefix containing the vcpkg-built ARM64 GDAL dependencies.
-            arguments += listOf(
-                "-DCMAKE_PREFIX_PATH=$vcpkgRoot/installed/agis-arm64-android"
-            )
         }
     }
 
