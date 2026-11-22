@@ -4,6 +4,9 @@ plugins {
 }
 
 val vcpkgRoot = System.getenv("VCPKG_ROOT") ?: "../vcpkg"
+val vcpkgInstalledDir = file("$vcpkgRoot/installed/agis-arm64-android").absolutePath
+// The vcpkg GDAL port installs its package config in the lowercase share/gdal directory.
+val gdalConfigDir = file("$vcpkgInstalledDir/share/gdal").absolutePath
 
 android {
     namespace = "com.agis.app"
@@ -20,9 +23,10 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // vcpkg packages for the custom Android ARM64 triplet.
+                // Point CMake directly to the config exported by vcpkg's GDAL port.
                 arguments += listOf(
-                    "-DCMAKE_PREFIX_PATH=$vcpkgRoot/installed/agis-arm64-android"
+                    "-DCMAKE_PREFIX_PATH=$vcpkgInstalledDir",
+                    "-DGDAL_DIR=$gdalConfigDir"
                 )
             }
         }
