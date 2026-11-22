@@ -162,7 +162,7 @@ jobs:
               except Exception as exc:
                   errors.append(f"READELF ERROR: {binary} -> {exc}")
                   continue
-              for dep in re.findall(r"Shared library: \\[(.*?)\\]", out):
+              for dep in re.findall(r"Shared library: \[(.*?)\]", out):
                   checked += 1
                   if dep not in packaged and dep not in system:
                       missing.add((binary.name, dep))
@@ -170,7 +170,7 @@ jobs:
           lines = [f"Checked {checked} dependency edges across {len(native)} native binaries."]
           lines += [f"MISSING: {binary} -> {dep}" for binary, dep in sorted(missing)]
           lines += errors
-          report.write_text("\\n".join(lines) + "\\n")
+          report.write_text("\n".join(lines) + "\n")
           print(report.read_text())
           assert "libgdal.so" in packaged, "libgdal.so missing from APK"
           assert any(p.name.startswith("_base.cpython-313") for p in python_native), "Rasterio native extensions missing"
