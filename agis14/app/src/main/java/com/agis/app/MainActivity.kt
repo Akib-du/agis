@@ -712,7 +712,7 @@ class MainActivity : Activity() {
         val attributeInputs = linkedMapOf<String, EditText>()
         feature.attributes.forEach { (key, value) ->
             panel.addView(TextView(this).apply { text = key; textSize = 10f; setTextColor(0xff526159.toInt()) })
-            val input = EditText(this).apply { setText(value); textSize = 13f; singleLine = true }
+            val input = EditText(this).apply { setText(value); textSize = 13f; isSingleLine = true }
             panel.addView(input); attributeInputs[key] = input
         }
         val geometryCoordinates = if (feature.geometry is org.locationtech.jts.geom.Polygon)
