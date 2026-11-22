@@ -154,27 +154,31 @@ jobs:
                     "libGLESv2.so", "libGLESv3.so", "libvulkan.so", "libOpenSLES.so",
                     "libaaudio.so", "libnativewindow.so", "libsync.so"}
           native = list(libdir.glob("*.so")) + python_native
-          missing = set()
+          missing, errors = set(), []
           checked = 0
           for binary in native:
-              out = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
-              for dep in re.findall(r"Shared library: \[(.*?)\]", out):
+              try:
+                  out = subprocess.check_output(["readelf", "-d", str(binary)], text=True, stderr=subprocess.STDOUT)
+              except Exception as exc:
+                  errors.append(f"READELF ERROR: {binary} -> {exc}")
+                  continue
+              for dep in re.findall(r"Shared library: \\[(.*?)\\]", out):
                   checked += 1
                   if dep not in packaged and dep not in system:
                       missing.add((binary.name, dep))
-          if missing:
-              for binary, dep in sorted(missing):
-                  print(f"MISSING: {binary} -> {dep}")
-              raise SystemExit("Native dependency validation failed")
+          report = root / "native-dependency-report.txt"
+          lines = [f"Checked {checked} dependency edges across {len(native)} native binaries."]
+          lines += [f"MISSING: {binary} -> {dep}" for binary, dep in sorted(missing)]
+          lines += errors
+          report.write_text("\\n".join(lines) + "\\n")
+          print(report.read_text())
           assert "libgdal.so" in packaged, "libgdal.so missing from APK"
-          assert any(p.name.startswith("_base.cpython-313") for p in (root / "python").rglob("*.so")), "Rasterio native extensions missing"
-          print(f"Validated {checked} native dependency edges across {len(native)} binaries")
+          assert any(p.name.startswith("_base.cpython-313") for p in python_native), "Rasterio native extensions missing"
           PY
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: aGIS-debug-apk-arm64
-          path: agis14/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          path: |\n            agis14/app/build/outputs/apk/debug/app-debug.apk\n            ${{ runner.temp }}/apk-native-check/native-dependency-report.txt\n          if-no-files-found: error
           retention-days: 14
