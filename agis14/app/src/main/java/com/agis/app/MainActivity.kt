@@ -76,6 +76,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
+        GdalEngine.initialize(this)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
         val header = LinearLayout(this).apply {
@@ -247,13 +248,13 @@ class MainActivity : Activity() {
 
     private fun mapMenu() = menu("Map", listOf(
         "OpenStreetMap basemap", "Satellite imagery", "No basemap", "Identify feature",
-        "Select and edit feature", "Add placemark", "Go to My location", "Map properties", "GDAL engine status"
+        "Select and edit feature", "Add placemark", "Go to My location", "Map properties", "GDAL engine status", "Python / NumPy status"
     )) {
         when (it) {
             0 -> setBasemap("OpenStreetMap"); 1 -> setBasemap("Satellite imagery"); 2 -> setBasemap("None")
             3 -> { mode = "Identify"; status.text = "Tap a feature to identify" }
             4 -> { mode = "Select"; status.text = "Tap a feature to select and edit" }
-            5 -> placemarkMenu(); 6 -> currentLocation(); 7 -> mapProperties(); 8 -> message(GdalEngine.status())
+            5 -> placemarkMenu(); 6 -> currentLocation(); 7 -> mapProperties(); 8 -> message(GdalEngine.status()); 9 -> message(PythonEngine.numpyStatus(this))
         }
     }
 
