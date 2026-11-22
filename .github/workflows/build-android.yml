@@ -17,7 +17,6 @@ jobs:
     timeout-minutes: 180
     env:
       VCPKG_ROOT: ${{ runner.temp }}/vcpkg
-      ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
 
     steps:
       - name: Checkout repository
@@ -55,7 +54,6 @@ jobs:
         run: |
           git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-          echo "VCPKG_ROOT=$VCPKG_ROOT" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg installed packages
         uses: actions/cache@v4
