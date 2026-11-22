@@ -27,7 +27,7 @@ def numpy_status():
                 lines.append(f"Raster test: {dataset.read(1).tolist()}")
     except Exception as exc:
         lines.append(f"Rasterio ERROR: {type(exc).__name__}: {exc}")
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def array_calculation(values):
