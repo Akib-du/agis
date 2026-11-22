@@ -14,6 +14,8 @@ val sqliteLibrary = file("$gdalPrefix/lib/libsqlite3.a").absolutePath
 android {
     namespace = "com.agis.app"
     compileSdk = 35
+    // Match the NDK used to build the bundled native GDAL runtime.
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.agis.app"
@@ -61,6 +63,7 @@ chaquopy {
         version = "3.13"
         pip {
             install("wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl")
+            install("wheels/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl")
             install("wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl")
         }
     }
