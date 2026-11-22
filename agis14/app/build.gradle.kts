@@ -1,17 +1,15 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
 }
 
-val vcpkgRoot = System.getenv("VCPKG_ROOT") ?: "../vcpkg"
-val vcpkgInstalledDir = file("$vcpkgRoot/installed/agis-arm64-android").absolutePath
+val gdalPrefix = System.getenv("GDAL_PREFIX") ?: "../gdal/arm64-android-gis"
 // vcpkg relocates the GDAL and PROJ CMake package configs into share/gdal and share/proj.
-val gdalConfigDir = file("$vcpkgInstalledDir/share/gdal").absolutePath
-val projConfigDir = file("$vcpkgInstalledDir/share/proj").absolutePath
-// GDAL's FindSQLite3 module does not automatically search vcpkg's include/lib directories
-// unless the vcpkg CMake toolchain is loaded. Pass the installed static SQLite paths directly.
-val sqliteIncludeDir = file("$vcpkgInstalledDir/include").absolutePath
-val sqliteLibrary = file("$vcpkgInstalledDir/lib/libsqlite3.a").absolutePath
+val gdalConfigDir = file("$gdalPrefix/share/gdal").absolutePath
+val projConfigDir = file("$gdalPrefix/share/proj").absolutePath
+val sqliteIncludeDir = file("$gdalPrefix/include").absolutePath
+val sqliteLibrary = file("$gdalPrefix/lib/libsqlite3.a").absolutePath
 
 android {
     namespace = "com.agis.app"
@@ -31,7 +29,7 @@ android {
                 // GDAL's config calls find_dependency(PROJ), and PROJ calls
                 // find_dependency(SQLite3). Supply all three package locations explicitly.
                 arguments += listOf(
-                    "-DCMAKE_PREFIX_PATH=$vcpkgInstalledDir",
+                    "-DCMAKE_PREFIX_PATH=$gdalPrefix",
                     "-DGDAL_DIR=$gdalConfigDir",
                     "-DPROJ_DIR=$projConfigDir",
                     "-DSQLite3_INCLUDE_DIR=$sqliteIncludeDir",
@@ -55,6 +53,15 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pip {
+            install("wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl")
+        }
     }
 }
 
