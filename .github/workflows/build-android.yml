@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: agis-android-arm64-build
+  cancel-in-progress: true
+
 jobs:
   build-android:
     runs-on: ubuntu-24.04
