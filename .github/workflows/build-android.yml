@@ -86,7 +86,7 @@ jobs:
           # Some GDAL dependency libraries use nonstandard install subdirectories or
           # versioned filenames. Resolve their exact SONAMEs across the full prefix.
           for DEP in libcurl-d.so libpng16d.so libqhull_rd.so libtiffd.so; do
-            FOUND="$(find "$P" \\( -type f -o -type l \\) \\( -name "$DEP" -o -name "$DEP.*" \\) -print -quit)"
+            FOUND="$(find "$P" \( -type f -o -type l \) \( -name "$DEP" -o -name "$DEP.*" \) -print -quit)"
             if [[ -z "$FOUND" ]]; then
               echo "Required GDAL dependency not found in prefix: $DEP"
               find "$P" -iname "*${DEP#lib}*" -print | head -30 || true
