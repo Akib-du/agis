@@ -14,6 +14,8 @@ val sqliteLibrary = file("$gdalPrefix/lib/libsqlite3.a").absolutePath
 android {
     namespace = "com.agis.app"
     compileSdk = 35
+    // Match the NDK used to build the bundled native GDAL runtime.
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.agis.app"
