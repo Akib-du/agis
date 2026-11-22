@@ -15,6 +15,16 @@ static std::string jstringValue(JNIEnv* env, jstring value) {
     return result;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_agis_app_GdalEngine_nativeConfigureDataPaths(JNIEnv* env, jobject,
+                                                       jstring jgdalData, jstring jprojData) {
+    const std::string gdalData = jstringValue(env, jgdalData);
+    const std::string projData = jstringValue(env, jprojData);
+    CPLSetConfigOption("GDAL_DATA", gdalData.c_str());
+    CPLSetConfigOption("PROJ_DATA", projData.c_str());
+    CPLSetConfigOption("PROJ_LIB", projData.c_str());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeInspect(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
