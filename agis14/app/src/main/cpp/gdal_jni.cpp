@@ -86,7 +86,7 @@ Java_com_agis_app_GdalEngine_nativeReadVector(JNIEnv* env, jobject, jstring jpat
     OGRSpatialReference wgs84;
     wgs84.SetWellKnownGeogCS("WGS84");
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-    OGRSpatialReference* sourceSrs = layer->GetSpatialRef();
+    const OGRSpatialReference* sourceSrs = layer->GetSpatialRef();
     bool transformFailed = false;
     while ((feature = layer->GetNextFeature()) != nullptr) {
         OGRFeature* exportFeature = feature->Clone();
@@ -98,7 +98,7 @@ Java_com_agis_app_GdalEngine_nativeReadVector(JNIEnv* env, jobject, jstring jpat
             sourceCopy.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
             OGRCoordinateTransformation* transform = OGRCreateCoordinateTransformation(&sourceCopy, &wgs84);
             if (!transform || geometry->transform(transform) != OGRERR_NONE) transformFailed = true;
-            if (transform) OCTDestroyCoordinateTransformation(transform);
+            if (transform) OGRCoordinateTransformation::DestroyCT(transform);
         }
         if (transformFailed) {
             if (exportFeature) OGRFeature::DestroyFeature(exportFeature);
@@ -115,7 +115,7 @@ Java_com_agis_app_GdalEngine_nativeReadVector(JNIEnv* env, jobject, jstring jpat
                 if (geomJson) CPLFree(geomJson);
             } else json << "null";
             json << ",\"properties\":{";
-            OGRFeatureDefn* definition = exportFeature->GetDefnRef();
+            const OGRFeatureDefn* definition = exportFeature->GetDefnRef();
             for (int field = 0; field < exportFeature->GetFieldCount(); ++field) {
                 if (field) json << ",";
                 const char* fieldName = definition->GetFieldDefn(field)->GetNameRef();
@@ -187,7 +187,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         lat[i] = gt[3] + px[i] * gt[4] + py[i] * gt[5];
     }
     const bool cornersOk = transform->Transform(4, lon, lat);
-    OCTDestroyCoordinateTransformation(transform);
+    OGRCoordinateTransformation::DestroyCT(transform);
     if (!cornersOk) { GDALClose(ds); return env->NewStringUTF("ERROR: Raster extent could not be transformed to WGS84."); }
 
     const int maxDim = 2048;
