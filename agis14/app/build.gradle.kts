@@ -8,6 +8,10 @@ val vcpkgInstalledDir = file("$vcpkgRoot/installed/agis-arm64-android").absolute
 // vcpkg relocates the GDAL and PROJ CMake package configs into share/gdal and share/proj.
 val gdalConfigDir = file("$vcpkgInstalledDir/share/gdal").absolutePath
 val projConfigDir = file("$vcpkgInstalledDir/share/proj").absolutePath
+// GDAL's FindSQLite3 module does not automatically search vcpkg's include/lib directories
+// unless the vcpkg CMake toolchain is loaded. Pass the installed static SQLite paths directly.
+val sqliteIncludeDir = file("$vcpkgInstalledDir/include").absolutePath
+val sqliteLibrary = file("$vcpkgInstalledDir/lib/libsqlite3.a").absolutePath
 
 android {
     namespace = "com.agis.app"
@@ -24,12 +28,14 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // GDAL's config calls find_dependency(PROJ), so both package directories
-                // must be explicit for Android CMake to resolve the vcpkg exports.
+                // GDAL's config calls find_dependency(PROJ), and PROJ calls
+                // find_dependency(SQLite3). Supply all three package locations explicitly.
                 arguments += listOf(
                     "-DCMAKE_PREFIX_PATH=$vcpkgInstalledDir",
                     "-DGDAL_DIR=$gdalConfigDir",
-                    "-DPROJ_DIR=$projConfigDir"
+                    "-DPROJ_DIR=$projConfigDir",
+                    "-DSQLite3_INCLUDE_DIR=$sqliteIncludeDir",
+                    "-DSQLite3_LIBRARY=$sqliteLibrary"
                 )
             }
         }

@@ -66,6 +66,20 @@ jobs:
             --overlay-triplets="$GITHUB_WORKSPACE/agis14/vcpkg-triplets" \
             --host-triplet=x64-linux
 
+      - name: Verify GDAL, PROJ and SQLite package files
+        shell: bash
+        run: |
+          P="$VCPKG_ROOT/installed/agis-arm64-android"
+          test -s "$P/share/gdal/GDALConfig.cmake"
+          test -s "$P/share/proj/proj-config.cmake"
+          test -s "$P/include/sqlite3.h"
+          test -s "$P/lib/libsqlite3.a"
+          echo "Verified GDAL, PROJ and SQLite CMake inputs:"
+          printf '%s\n' "$P/share/gdal/GDALConfig.cmake"
+          printf '%s\n' "$P/share/proj/proj-config.cmake"
+          printf '%s\n' "$P/include/sqlite3.h"
+          printf '%s\n' "$P/lib/libsqlite3.a"
+
       - name: Build debug APK
         working-directory: agis14
         run: gradle --no-daemon --stacktrace :app:assembleDebug
