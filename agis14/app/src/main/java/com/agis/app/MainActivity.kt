@@ -248,7 +248,7 @@ class MainActivity : Activity() {
 
     private fun mapMenu() = menu("Map", listOf(
         "OpenStreetMap basemap", "Satellite imagery", "No basemap", "Identify feature",
-        "Select and edit feature", "Add placemark", "Go to My location", "Map properties", "GDAL engine status", "Python / NumPy status"
+        "Select and edit feature", "Add placemark", "Go to My location", "Map properties", "GDAL engine status", "Python GIS runtime status"
     )) {
         when (it) {
             0 -> setBasemap("OpenStreetMap"); 1 -> setBasemap("Satellite imagery"); 2 -> setBasemap("None")
