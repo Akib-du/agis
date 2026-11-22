@@ -24,10 +24,10 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
-            // Gradle supplies the Android NDK toolchain. Point CMake at the
-            // vcpkg-installed ARM64 packages instead of overriding that toolchain.
+            // Gradle supplies the Android NDK toolchain. CMake only needs
+            // the prefix containing the vcpkg-built ARM64 GDAL dependencies.
             arguments += listOf(
-                "-DCMAKE_PREFIX_PATH=$vcpkgRoot/installed/arm64-android"
+                "-DCMAKE_PREFIX_PATH=$vcpkgRoot/installed/agis-arm64-android"
             )
         }
     }
