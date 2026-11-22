@@ -180,5 +180,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aGIS-debug-apk-arm64
-          path: |\n            agis14/app/build/outputs/apk/debug/app-debug.apk\n            ${{ runner.temp }}/apk-native-check/native-dependency-report.txt\n          if-no-files-found: error
+          path: |
+            agis14/app/build/outputs/apk/debug/app-debug.apk
+            ${{ runner.temp }}/apk-native-check/native-dependency-report.txt
+          if-no-files-found: error
           retention-days: 14
