@@ -4,7 +4,7 @@ import android.content.Context
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 
-/** Embedded CPython bridge. NumPy is packaged as an Android ARM64 wheel. */
+/** Embedded CPython bridge for the packaged NumPy, GDAL/osgeo and Rasterio stack. */
 object PythonEngine {
     @Synchronized
     private fun start(context: Context) {
@@ -21,6 +21,15 @@ object PythonEngine {
             .toString()
     } catch (e: Exception) {
         "Python / NumPy is unavailable.\n" + e.javaClass.simpleName + ": " + e.message
+    }
+
+
+    fun rasterioMetadata(context: Context, path: String): String = try {
+        start(context)
+        Python.getInstance().getModule("agis_runtime")
+            .callAttr("rasterio_metadata", path).toString()
+    } catch (e: Exception) {
+        "Rasterio metadata failed: " + e.javaClass.simpleName + ": " + e.message
     }
 
     fun calculate(context: Context, values: List<List<Double>>): String = try {
