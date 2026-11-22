@@ -20,11 +20,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Define vcpkg directory
-        shell: bash
-        run: |
-          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -42,43 +37,44 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           test -f "$ANDROID_HOME/ndk/27.2.12479018/build/cmake/android.toolchain.cmake"
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v6
+      - name: Set up Python 3.13 for Chaquopy
+        uses: actions/setup-python@v5
         with:
-          gradle-version: "8.9"
+          python-version: "3.13"
 
-      - name: Clone and bootstrap vcpkg
+      - name: Download the existing GDAL Android ARM64 prefix
         shell: bash
         run: |
-          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg/installed
-          key: vcpkg-gdal-android-api24-arm64-${{ hashFiles('agis14/vcpkg-triplets/**') }}
-
-      - name: Build GDAL and PROJ for Android ARM64
-        shell: bash
-        run: |
-          "$VCPKG_ROOT/vcpkg" install "gdal[core,sqlite3]:agis-arm64-android" \
-            --overlay-triplets="$GITHUB_WORKSPACE/agis14/vcpkg-triplets" \
-            --host-triplet=x64-linux
-
-      - name: Verify GDAL, PROJ and SQLite package files
-        shell: bash
-        run: |
-          P="$VCPKG_ROOT/installed/agis-arm64-android"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gdal"
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 5 \
+            "https://github.com/Akib-du/GDAL/releases/download/android-gdal-3.12.4-arm64-api24/gdal-prefix.tgz" \
+            -o "$RUNNER_TEMP/gdal-prefix.tgz"
+          tar -xzf "$RUNNER_TEMP/gdal-prefix.tgz" -C "$RUNNER_TEMP/gdal"
+          P="$RUNNER_TEMP/gdal/arm64-android-gis"
           test -s "$P/share/gdal/GDALConfig.cmake"
           test -s "$P/share/proj/proj-config.cmake"
           test -s "$P/include/sqlite3.h"
           test -s "$P/lib/libsqlite3.a"
-          echo "Verified GDAL, PROJ and SQLite CMake inputs:"
-          printf '%s\n' "$P/share/gdal/GDALConfig.cmake"
-          printf '%s\n' "$P/share/proj/proj-config.cmake"
-          printf '%s\n' "$P/include/sqlite3.h"
-          printf '%s\n' "$P/lib/libsqlite3.a"
+          echo "GDAL_PREFIX=$P" >> "$GITHUB_ENV"
+          mkdir -p agis14/app/src/main/assets/gdal-data agis14/app/src/main/assets/proj-data
+          cp -a "$P/share/gdal/." agis14/app/src/main/assets/gdal-data/
+          cp -a "$P/share/proj/." agis14/app/src/main/assets/proj-data/
+
+      - name: Download saved Android NumPy wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p agis14/app/wheels
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 5 \
+            "https://github.com/Akib-du/GDAL/releases/download/android-numpy-2.3.2-cp313/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl" \
+            -o agis14/app/wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
+          python -m zipfile -t agis14/app/wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.9"
 
       - name: Build debug APK
         working-directory: agis14
