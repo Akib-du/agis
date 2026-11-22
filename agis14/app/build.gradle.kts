@@ -61,6 +61,7 @@ chaquopy {
         version = "3.13"
         pip {
             install("wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl")
+            install("wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl")
         }
     }
 }
