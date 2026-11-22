@@ -67,6 +67,29 @@ jobs:
           cp -a "$P/share/gdal/." agis14/app/src/main/assets/gdal-data/
           cp -a "$P/share/proj/." agis14/app/src/main/assets/proj-data/
 
+      - name: Package GDAL shared-library dependencies for Rasterio
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="$GDAL_PREFIX"
+          DEST=agis14/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$DEST"
+          shopt -s nullglob
+          copied=0
+          for LIB in "$P"/lib/*.so "$P"/lib/*.so.*; do
+            NAME="$(basename "$LIB")"
+            # CMake/AGP already packages this direct imported target.
+            [[ "$NAME" == "libgdal.so" ]] && continue
+            install -m 755 "$LIB" "$DEST/$NAME"
+            copied=$((copied + 1))
+          done
+          NDK_CXX="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android" -name libc++_shared.so -type f | head -n 1)"
+          test -n "$NDK_CXX"
+          install -m 755 "$NDK_CXX" "$DEST/libc++_shared.so"
+          test -s "$DEST/libproj.so"
+          test -s "$DEST/libgeos_c.so"
+          echo "Packaged $copied GDAL runtime shared libraries plus libc++_shared.so"
+
       - name: Download saved Android NumPy wheel
         shell: bash
         run: |
@@ -107,6 +130,42 @@ jobs:
       - name: Build debug APK
         working-directory: agis14
         run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Validate packaged GDAL and Rasterio native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=agis14/app/build/outputs/apk/debug/app-debug.apk
+          TMP="$RUNNER_TEMP/apk-native-check"
+          mkdir -p "$TMP"
+          unzip -q "$APK" 'lib/arm64-v8a/*' -d "$TMP"
+          unzip -p "$APK" assets/chaquopy/requirements-common.imy > "$TMP/requirements-common.imy"
+          mkdir -p "$TMP/python"
+          unzip -q "$TMP/requirements-common.imy" -d "$TMP/python"
+          python - "$TMP" <<'PY'
+          import pathlib, re, subprocess, sys
+          root = pathlib.Path(sys.argv[1])
+          libdir = root / "lib/arm64-v8a"
+          packaged = {p.name for p in libdir.glob("*.so")}
+          system = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so",
+                    "libjnigraphics.so", "libz.so", "libEGL.so", "libGLESv2.so"}
+          native = list(libdir.glob("*.so")) + list((root / "python").rglob("*.so"))
+          missing = set()
+          checked = 0
+          for binary in native:
+              out = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
+              for dep in re.findall(r"Shared library: \[(.*?)\]", out):
+                  checked += 1
+                  if dep not in packaged and dep not in system:
+                      missing.add((binary.name, dep))
+          if missing:
+              for binary, dep in sorted(missing):
+                  print(f"MISSING: {binary} -> {dep}")
+              raise SystemExit("Native dependency validation failed")
+          assert "libgdal.so" in packaged, "libgdal.so missing from APK"
+          assert any(p.name.startswith("_base.cpython-313") for p in (root / "python").rglob("*.so")), "Rasterio native extensions missing"
+          print(f"Validated {checked} native dependency edges across {len(native)} binaries")
+          PY
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
