@@ -1,0 +1,39 @@
+name: Publish aGIS APK Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-release.yml"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find latest successful Android build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow build-android.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          test -n "$RUN_ID"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ steps.build.outputs.run_id }}" --repo "${GITHUB_REPOSITORY}" --name aGIS-debug-apk-arm64 --dir release
+          APK=$(find release -type f -name '*.apk' -print -quit)
+          test -n "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.1.0 "$APK_PATH" --repo "${GITHUB_REPOSITORY}" --title "aGIS v0.1.0" --notes "Initial Android ARM64 debug build. Includes embedded Python/NumPy and native GDAL JNI integration. This is a debug APK; device-level validation may still be required."
