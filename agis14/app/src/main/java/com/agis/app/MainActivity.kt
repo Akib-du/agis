@@ -534,6 +534,9 @@ class MainActivity : Activity() {
             try {
                 val png = File(cacheDir, "${file.nameWithoutExtension}_${System.currentTimeMillis()}_preview.png")
                 val metadata = JSONObject(GdalEngine.renderRaster(file.absolutePath, png.absolutePath))
+                // Independently exercise the embedded Rasterio binding on the original source dataset.
+                val rasterioDetails = PythonEngine.rasterioMetadata(this, file.absolutePath)
+                val rasterioReady = !rasterioDetails.startsWith("Rasterio metadata failed:")
                 val tl = metadata.getJSONArray("topLeft"); val tr = metadata.getJSONArray("topRight")
                 val br = metadata.getJSONArray("bottomRight"); val bl = metadata.getJSONArray("bottomLeft")
                 val overlay = GisRasterLayer(
@@ -548,7 +551,7 @@ class MainActivity : Activity() {
                     val centerLon = (overlay.topLeftLon + overlay.topRightLon + overlay.bottomRightLon + overlay.bottomLeftLon) / 4.0
                     val centerLat = (overlay.topLeftLat + overlay.topRightLat + overlay.bottomRightLat + overlay.bottomLeftLat) / 4.0
                     map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(centerLat, centerLon), 12.0))
-                    status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • source kept in cache"
+                    status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
                 }
             } catch (e: Exception) {
                 val details = runCatching { GdalEngine.inspect(file.absolutePath) }.getOrElse { e.message ?: "Raster import error" }
