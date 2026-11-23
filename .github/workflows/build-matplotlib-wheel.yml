@@ -61,7 +61,7 @@ jobs:
           import re, sys
           path = Path(sys.argv[1])
           original = path.read_text()
-          updated = re.sub(r"(numpy[^\"']*)<2\\.3", r"\\1<2.4", original)
+          updated = re.sub(r"(numpy[^\"']*)<2\.3", r"\1<2.4", original)
           if updated == original and "<2.3" in original:
               raise SystemExit("Could not safely adjust Matplotlib's NumPy upper bound")
           path.write_text(updated)
