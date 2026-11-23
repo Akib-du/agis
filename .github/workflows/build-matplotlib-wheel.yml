@@ -43,8 +43,8 @@ jobs:
           echo "ANDROID_API_LEVEL=24" >> "$GITHUB_ENV"
           echo "CIBW_TEST_SKIP=*" >> "$GITHUB_ENV"
           echo "CIBW_ENVIRONMENT_ANDROID=PIP_CONSTRAINT=$RUNNER_TEMP/numpy-constraints.txt PIP_EXTRA_INDEX_URL=https://chaquo.com/pypi-upstream/ PIP_PREFER_BINARY=1 PIP_ONLY_BINARY=:all:" >> "$GITHUB_ENV"
-          python -m pip install --upgrade pip cibuildwheel
-          python -m pip install "numpy==2.3.2"
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install --upgrade pip cibuildwheel
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install "numpy==2.3.2"
 
       - name: Fetch Matplotlib 3.11.1 source
         shell: bash
@@ -67,7 +67,7 @@ jobs:
           path.write_text(updated)
           PY
           cd "$RUNNER_TEMP/matplotlib"
-          python -m cibuildwheel --only cp313-android_arm64_v8a
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m cibuildwheel --only cp313-android_arm64_v8a
           shopt -s nullglob
           wheels=(wheelhouse/matplotlib-*-cp313-cp313-android_24_arm64_v8a.whl)
           test "${#wheels[@]}" -eq 1
