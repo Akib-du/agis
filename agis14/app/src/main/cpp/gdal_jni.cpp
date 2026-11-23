@@ -6,6 +6,7 @@
 #include <sstream>
 #include <vector>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 static std::string jstringValue(JNIEnv* env, jstring value) {
@@ -170,9 +171,11 @@ Java_com_agis_app_GdalEngine_nativeDrivers(JNIEnv* env, jobject) {
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
+    const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
+    const bool reverseRamp = (jreverse == JNI_TRUE);
     GDALAllRegister();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
@@ -208,10 +211,12 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     std::vector<std::vector<float>> values;
     std::vector<double> mins, maxs, nodata;
     std::vector<int> hasNodata;
-    const int readBands = std::min(bands, 4);
+    const bool singleBandMode = (rendererMode == 1 || rendererMode == 2);
+    if (selectedBand < 1 || selectedBand > bands) { GDALClose(ds); return env->NewStringUTF("ERROR: Selected raster band does not exist."); }
+    const int readBands = singleBandMode ? 1 : std::min(bands, 4);
     values.resize(readBands); mins.resize(readBands); maxs.resize(readBands); nodata.resize(readBands); hasNodata.resize(readBands);
     for (int b = 0; b < readBands; ++b) {
-        GDALRasterBand* band = ds->GetRasterBand(b + 1);
+        GDALRasterBand* band = ds->GetRasterBand(singleBandMode ? selectedBand : b + 1);
         values[b].resize(count);
         double mm[2] = {0.0, 0.0};
         if (band->ComputeRasterMinMax(FALSE, mm) != CE_None) { GDALClose(ds); return env->NewStringUTF("ERROR: Could not calculate raster display stretch."); }
@@ -227,6 +232,23 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     GDALDataset* mem = memDriver->Create("", outW, outH, 4, GDT_Byte, nullptr);
     if (!mem) { GDALClose(ds); return env->NewStringUTF("ERROR: Could not create raster preview image."); }
     std::vector<unsigned char> rgba(count);
+
+    auto palette = [&](double t, int ramp, bool reverse) -> std::array<unsigned char, 3> {
+        struct Stop { double p; int r; int g; int b; };
+        static const Stop viridis[]={{0,68,1,84},{0.25,59,82,139},{0.5,33,145,140},{0.75,94,201,98},{1,253,231,37}};
+        static const Stop terrain[]={{0,40,80,160},{0.25,30,150,190},{0.45,70,150,80},{0.65,190,170,90},{0.82,150,100,60},{1,245,245,235}};
+        static const Stop spectral[]={{0,158,1,66},{0.2,213,62,79},{0.4,244,109,67},{0.6,171,221,164},{0.8,102,194,165},{1,50,136,189}};
+        static const Stop plasma[]={{0,13,8,135},{0.25,126,3,168},{0.5,204,71,120},{0.75,248,149,64},{1,240,249,33}};
+        static const Stop jet[]={{0,0,0,128},{0.25,0,255,255},{0.5,0,255,0},{0.75,255,255,0},{1,128,0,0}};
+        static const Stop gray[]={{0,0,0,0},{1,255,255,255}};
+        const Stop* stops=gray; int n=2;
+        if(ramp==1){stops=viridis;n=5;}else if(ramp==2){stops=terrain;n=6;}else if(ramp==3){stops=spectral;n=6;}else if(ramp==4){stops=plasma;n=5;}else if(ramp==5){stops=jet;n=5;}
+        if(reverse)t=1.0-t;t=std::max(0.0,std::min(1.0,t));int k=0;while(k<n-2&&t>stops[k+1].p)++k;
+        const double f=(t-stops[k].p)/(stops[k+1].p-stops[k].p);
+        return {{static_cast<unsigned char>(std::round(stops[k].r+f*(stops[k+1].r-stops[k].r))),
+                 static_cast<unsigned char>(std::round(stops[k].g+f*(stops[k+1].g-stops[k].g))),
+                 static_cast<unsigned char>(std::round(stops[k].b+f*(stops[k+1].b-stops[k].b)))}};
+    };
     auto stretch = [&](float v, int b) -> unsigned char {
         if (!std::isfinite(v)) return 0;
         const double range = maxs[b] - mins[b];
@@ -243,10 +265,17 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
                 if (readBands >= 4 && values[3][i] == 0) valid = false;
                 rgba[i] = valid ? 255 : 0;
             }
+        } else if (singleBandMode && rendererMode == 1) {
+            for (size_t i = 0; i < count; ++i) {
+                const double range=maxs[0]-mins[0];
+                const double t=(range>0.0&&std::isfinite(values[0][i]))?std::max(0.0,std::min(1.0,(static_cast<double>(values[0][i])-mins[0])/range)):0.0;
+                const auto color=palette(t,rampId,reverseRamp);rgba[i]=color[outBand];
+            }
         } else {
-            int sourceBand = (readBands >= 3) ? outBand : 0;
-            if (readBands == 2 && outBand < 3) sourceBand = 0;
-            for (size_t i = 0; i < count; ++i) rgba[i] = stretch(values[sourceBand][i], sourceBand);
+            int sourceBand=(readBands>=3)?outBand:0;
+            if(readBands==2&&outBand<3)sourceBand=0;
+            for(size_t i=0;i<count;++i)rgba[i]=stretch(values[sourceBand][i],sourceBand);
+            if(singleBandMode&&reverseRamp)for(size_t i=0;i<count;++i)rgba[i]=static_cast<unsigned char>(255-rgba[i]);
         }
         if (mem->GetRasterBand(outBand + 1)->RasterIO(GF_Write, 0, 0, outW, outH, rgba.data(), outW, outH, GDT_Byte, 0, 0, nullptr) != CE_None) {
             GDALClose(mem); GDALClose(ds); return env->NewStringUTF("ERROR: Could not write raster preview image.");
