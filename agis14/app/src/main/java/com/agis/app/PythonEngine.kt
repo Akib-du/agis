@@ -72,6 +72,18 @@ object PythonEngine {
     }
 
 
+    fun rasterHistogram(context: Context, input: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime").callAttr("raster_histogram_json", input).toString()
+    }
+
+    fun rasterReclassify(context: Context, input: String, output: String, method: String,
+                         classCount: Int, breaks: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_reclassify", input, output, method, classCount, breaks).toString()
+    }
+
     fun rasterClip(context: Context, input: String, output: String, bounds: List<Double>): String {
         start(context)
         return Python.getInstance().getModule("agis_runtime")

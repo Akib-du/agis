@@ -499,3 +499,84 @@ def raster_clip_by_geojson(input_path, output_path, geojson_text, mode="mask",
         with rasterio.open(output_path, "w", **profile) as dst:
             dst.write(data)
     return output_path
+
+
+# ---- Raster histogram and reclassification ----------------------------------
+def raster_histogram_json(input_path):
+    """Return a compact 20-bin histogram, excluding NoData and non-finite pixels."""
+    import json
+    import rasterio
+    with rasterio.open(input_path) as src:
+        band = src.read(1, masked=True)
+        values = np.asarray(band.compressed(), dtype=np.float64)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            raise ValueError("The selected raster contains no valid numeric pixels.")
+        minimum, maximum = float(values.min()), float(values.max())
+        edges = np.linspace(minimum - 0.5, maximum + 0.5, 21) if maximum <= minimum else np.linspace(minimum, maximum, 21)
+        counts, edges = np.histogram(values, bins=edges)
+        bins = [{"from": float(edges[i]), "to": float(edges[i + 1]), "count": int(counts[i])} for i in range(len(counts))]
+        return json.dumps({"min": minimum, "max": maximum, "valid_pixels": int(values.size), "bins": bins})
+
+
+def raster_reclassify(input_path, output_path, method="equal", class_count=5, breaks_text=""):
+    """Reclassify a single-band raster to integer classes, preserving grid and NoData."""
+    import rasterio
+    mode = str(method).lower()
+    if mode not in ("equal", "quantile", "manual"):
+        raise ValueError("Choose equal, quantile, or manual classification.")
+    with rasterio.open(input_path) as src:
+        minimum, maximum = float("inf"), float("-inf")
+        for _, window in src.block_windows(1):
+            arr = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            arr = arr[np.isfinite(arr)]
+            if arr.size:
+                minimum, maximum = min(minimum, float(arr.min())), max(maximum, float(arr.max()))
+        if not np.isfinite(minimum) or not np.isfinite(maximum):
+            raise ValueError("The selected raster contains no valid numeric pixels.")
+        if mode == "manual":
+            try:
+                class_breaks = sorted(float(x.strip()) for x in str(breaks_text).split(",") if x.strip())
+            except Exception:
+                raise ValueError("Manual breaks must be comma-separated numeric values.")
+            if not class_breaks or len(class_breaks) > 254:
+                raise ValueError("Enter 1–254 manual break values.")
+            if any(not np.isfinite(x) for x in class_breaks) or len(set(class_breaks)) != len(class_breaks):
+                raise ValueError("Break values must be finite and unique.")
+            if any(x <= minimum or x >= maximum for x in class_breaks):
+                raise ValueError("Every break must be greater than raster minimum and less than raster maximum.")
+        else:
+            count = int(class_count)
+            if count < 2 or count > 255:
+                raise ValueError("Class count must be between 2 and 255.")
+            if maximum <= minimum:
+                raise ValueError("A constant raster cannot be divided into multiple classes.")
+            if mode == "equal":
+                class_breaks = np.linspace(minimum, maximum, count + 1)[1:-1].tolist()
+            else:
+                edges = np.linspace(minimum, maximum, 4097)
+                histogram = np.zeros(4096, dtype=np.int64)
+                for _, window in src.block_windows(1):
+                    arr = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+                    arr = arr[np.isfinite(arr)]
+                    if arr.size:
+                        histogram += np.histogram(arr, bins=edges)[0]
+                cumulative = np.cumsum(histogram)
+                total = int(cumulative[-1])
+                class_breaks = sorted(set(float(edges[min(int(np.searchsorted(cumulative, total*q/count)), len(edges)-1)])
+                                           for q in range(1, count)))
+                if not class_breaks:
+                    raise ValueError("Not enough distinct raster values for quantile classes.")
+        profile = src.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="uint16", nodata=0, compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            for _, window in src.block_windows(1):
+                masked = src.read(1, window=window, masked=True)
+                valid = ~np.ma.getmaskarray(masked)
+                values = np.asarray(masked.data, dtype=np.float64)
+                valid &= np.isfinite(values)
+                result = np.zeros(values.shape, dtype=np.uint16)
+                if np.any(valid):
+                    result[valid] = np.digitize(values[valid], class_breaks, right=True).astype(np.uint16) + 1
+                dst.write(result, 1, window=window)
+    return output_path

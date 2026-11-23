@@ -1436,7 +1436,7 @@ class MainActivity : Activity() {
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
         "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
-        "Band statistics", "Clip raster by vector layer (extent / polygon mask)", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
+        "Band statistics", "Clip raster by vector layer (extent / polygon mask)", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)", "Raster Reclassify (histogram / manual breaks)"
     )) { choice ->
         if (rasters.isEmpty()) { message("Load a raster dataset first"); return@menu }
         menu("Choose input raster", rasters.map { it.name }) { index ->
@@ -1453,10 +1453,117 @@ class MainActivity : Activity() {
                     val ext = listOf("tif", "png", "jpg", "vrt")[format]
                     runRasterJob("Converted_Raster", ext) { output -> PythonEngine.rasterConvert(this, raster.sourcePath, output.absolutePath, drivers[format]) }
                 }
+                6 -> rasterReclassifyDialog(raster)
             }
         }
     }
 
+
+
+    private fun rasterReclassifyDialog(raster: GisRasterLayer) {
+        if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) {
+            message("Original raster source is unavailable. Re-add the source raster.")
+            return
+        }
+        status.text = "Reading raster histogram…"
+        Thread {
+            val histogram = runCatching { PythonEngine.rasterHistogram(this, raster.sourcePath) }
+            runOnUiThread {
+                val raw = histogram.getOrNull()
+                if (raw == null) {
+                    message("Could not calculate raster histogram:\n\${histogram.exceptionOrNull()?.message}")
+                    status.text = "Histogram failed"
+                    return@runOnUiThread
+                }
+                try {
+                    val data = JSONObject(raw)
+                    val min = data.getDouble("min")
+                    val max = data.getDouble("max")
+                    val bins = data.getJSONArray("bins")
+                    val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(6)) }
+                    fun heading(label: String) {
+                        panel.addView(TextView(this).apply {
+                            text = label.uppercase(Locale.ROOT); textSize = 11f
+                            setTextColor(0xff9db5c8.toInt()); setTypeface(null, 1); setPadding(0, dp(9), 0, dp(4))
+                        })
+                    }
+                    heading("SOURCE RASTER")
+                    panel.addView(TextView(this).apply {
+                        text = "\${raster.name}\nMinimum: \${"%.6f".format(Locale.US, min)}   Maximum: \${"%.6f".format(Locale.US, max)}"
+                        textSize = 12f; setTextColor(uiText); setPadding(0, dp(3), 0, dp(4))
+                    })
+                    heading("HISTOGRAM • 20 BINS")
+                    val histogramText = buildString {
+                        for (i in 0 until bins.length()) {
+                            val item = bins.getJSONObject(i)
+                            append(String.format(Locale.US, "%10.4f – %10.4f  |  %d",
+                                item.getDouble("from"), item.getDouble("to"), item.getLong("count")))
+                            if (i < bins.length() - 1) append('\n')
+                        }
+                    }
+                    panel.addView(TextView(this).apply {
+                        text = histogramText; textSize = 10f; typeface = android.graphics.Typeface.MONOSPACE
+                        setTextColor(uiText); setPadding(dp(7), dp(7), dp(7), dp(7)); background = rounded(0xff304354.toInt(), dp(6))
+                    })
+                    heading("CLASSIFICATION METHOD")
+                    val method = Spinner(this).apply {
+                        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                            listOf("Equal interval (histogram range)", "Quantile (histogram frequency)", "Manual break values"))
+                    }
+                    panel.addView(method, LinearLayout.LayoutParams(-1, dp(44)))
+                    heading("NUMBER OF CLASSES")
+                    val classCount = EditText(this).apply {
+                        setText("5"); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true); textSize = 14f; hint = "e.g. 5"
+                    }
+                    panel.addView(classCount, LinearLayout.LayoutParams(-1, dp(44)))
+                    heading("MANUAL BREAK VALUES • OPTIONAL")
+                    val breaks = EditText(this).apply {
+                        hint = "e.g. 10, 25, 50, 100  (N−1 breaks)"
+                        textSize = 13f; minLines = 2; maxLines = 3
+                        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    }
+                    panel.addView(breaks, LinearLayout.LayoutParams(-1, dp(70)))
+                    panel.addView(TextView(this).apply {
+                        text = "Histogram methods derive class boundaries from valid pixel frequencies. Manual mode uses your break values. Output pixel values are class IDs 1…N; NoData remains NoData."
+                        textSize = 11f; setTextColor(uiMuted); setPadding(0, dp(7), 0, dp(4))
+                    })
+                    method.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                        override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                        override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                            breaks.isEnabled = position == 2
+                            classCount.isEnabled = position != 2
+                        }
+                    }
+                    val dialog = AlertDialog.Builder(this).setTitle("Raster Reclassify • \${raster.name}")
+                        .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Run", null).create()
+                    dialog.setOnShowListener {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val count = classCount.text.toString().toIntOrNull()
+                            val manualBreaks = breaks.text.toString().trim()
+                            val mode = when (method.selectedItemPosition) { 1 -> "quantile"; 2 -> "manual"; else -> "equal" }
+                            if (mode != "manual" && (count == null || count !in 2..255)) {
+                                message("Enter a class number from 2 to 255"); return@setOnClickListener
+                            }
+                            if (mode == "manual" && manualBreaks.isBlank()) {
+                                message("Enter at least one manual break value"); return@setOnClickListener
+                            }
+                            dialog.dismiss()
+                            val safe = raster.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Raster" }
+                            runRasterJob("\${safe}_Reclassified", "tif") { output ->
+                                PythonEngine.rasterReclassify(this, raster.sourcePath, output.absolutePath, mode, count ?: 0, manualBreaks)
+                            }
+                        }
+                    }
+                    dialog.show()
+                    status.text = "Histogram ready • \${data.optInt("valid_pixels")} valid pixels"
+                } catch (e: Exception) {
+                    message("Could not display histogram:\n\${e.message}")
+                    status.text = "Histogram display failed"
+                }
+            }
+        }.start()
+    }
 
     private fun rasterClipLayerDialog(raster: GisRasterLayer) {
         if (layers.isEmpty()) {
