@@ -50,6 +50,9 @@ import org.locationtech.jts.geom.Geometry
 import org.locationtech.jts.geom.GeometryFactory
 import org.locationtech.jts.geom.Coordinate
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -476,7 +479,7 @@ class MainActivity : Activity() {
                 Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
-                Triple("＋", "Add Data") { openData() }, Triple("📁", "Add Folder") { openGdbFolder() },
+                Triple("＋", "Add Data") { openData() }, Triple("🌐", "Download DEM") { openOpenTopographyDialog() }, Triple("📁", "Add Folder") { openGdbFolder() },
                 Triple("▤", "Geodatabase") { openGdbFolder() }, Triple("⇧", "Export") { conversionToolbox() },
                 Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
@@ -1230,6 +1233,139 @@ class MainActivity : Activity() {
         status.text = "Added vector layer ${layer.name} • ${layer.features.size} features"
     }
 
+
+
+    private fun openOpenTopographyDialog() {
+        val prefs = getSharedPreferences("opentopography", MODE_PRIVATE)
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(4)) }
+        fun field(hintText: String, value: String = "", numeric: Boolean = false): EditText {
+            val e = EditText(this).apply {
+                hint = hintText; setSingleLine(true); textSize = 14f
+                setText(value); setTextColor(uiText); setHintTextColor(uiMuted)
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                setBackgroundColor(uiPanel2)
+                if (numeric) inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            }
+            panel.addView(e, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(7) })
+            return e
+        }
+        fun label(value: String) {
+            panel.addView(TextView(this).apply {
+                text = value; textSize = 12f; setTextColor(uiMuted); setPadding(0, dp(8), 0, dp(4))
+            })
+        }
+        label("OpenTopography API key")
+        val key = field("Enter API key", prefs.getString("api_key", "") ?: "")
+        key.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        label("DEM product")
+        val products = listOf("COP30", "COP90", "SRTMGL1", "SRTMGL3", "ALOS")
+        val product = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, products)
+            setSelection(prefs.getInt("product_index", 0).coerceIn(products.indices))
+        }
+        panel.addView(product, LinearLayout.LayoutParams(-1, dp(46)))
+        label("Area of interest · WGS84 decimal degrees")
+        val south = field("South latitude", "", true)
+        val north = field("North latitude", "", true)
+        val west = field("West longitude", "", true)
+        val east = field("East longitude", "", true)
+        val grid = GridLayout(this).apply { columnCount = 2 }
+        listOf(south, north, west, east).forEach { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            grid.addView(view, GridLayout.LayoutParams().apply {
+                width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(2), dp(2), dp(5), dp(2))
+            })
+        }
+        panel.addView(grid)
+        label("Output filename")
+        val filename = field("dem_download", "dem_download")
+        val dialog = AlertDialog.Builder(this).setTitle("Download DEM · OpenTopography")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val api = key.text.toString().trim()
+                val bounds = try {
+                    val s = south.text.toString().trim().toDouble()
+                    val n = north.text.toString().trim().toDouble()
+                    val w = west.text.toString().trim().toDouble()
+                    val e = east.text.toString().trim().toDouble()
+                    require(api.isNotBlank()) { "An OpenTopography API key is required." }
+                    require(s >= -90 && n <= 90 && s < n) { "Latitude bounds are invalid." }
+                    require(w >= -180 && e <= 180 && w < e) { "Longitude bounds are invalid." }
+                    require((n - s) * (e - w) <= 25.0) { "Area is too large for one request. Reduce the bounding box." }
+                    doubleArrayOf(s, n, w, e)
+                } catch (e: Exception) {
+                    message(e.message ?: "Check the API key and bounding coordinates."); return@setOnClickListener
+                }
+                val safeName = filename.text.toString().trim().ifBlank { "dem_download" }
+                    .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val productName = products[product.selectedItemPosition]
+                prefs.edit().putString("api_key", api).putInt("product_index", product.selectedItemPosition).apply()
+                dialog.dismiss()
+                downloadOpenTopographyDem(api, productName, bounds, safeName)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun downloadOpenTopographyDem(apiKey: String, product: String, bounds: DoubleArray, name: String) {
+        showToolProgress("Connecting to OpenTopography…")
+        status.text = "Downloading $product DEM from OpenTopography…"
+        Thread {
+            try {
+                fun enc(value: String) = URLEncoder.encode(value, Charsets.UTF_8.name())
+                val params = listOf(
+                    "demtype" to product, "south" to bounds[0].toString(),
+                    "north" to bounds[1].toString(), "west" to bounds[2].toString(),
+                    "east" to bounds[3].toString(), "outputFormat" to "GTiff", "API_Key" to apiKey
+                ).joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
+                val connection = (URL("https://portal.opentopography.org/API/globaldem?$params").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 30000; readTimeout = 180000; requestMethod = "GET"
+                    setRequestProperty("User-Agent", "aGIS-Mobile/1.0")
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val detail = (connection.errorStream ?: connection.inputStream).bufferedReader().use { it.readText().take(900) }
+                    throw IllegalStateException("OpenTopography HTTP $code: $detail")
+                }
+                val dir = File(getExternalFilesDir(null), "DEM").apply { mkdirs() }
+                val output = File(dir, "$name.tif")
+                connection.inputStream.use { input -> output.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024); var total = 0L
+                    while (true) {
+                        val count = input.read(buffer); if (count < 0) break
+                        total += count
+                        if (total > 1024L * 1024L * 1024L) throw IllegalStateException("Download exceeded 1 GB safety limit.")
+                        out.write(buffer, 0, count)
+                    }
+                } }
+                connection.disconnect()
+                val sig = ByteArray(4)
+                val count = output.inputStream().use { it.read(sig) }
+                val valid = count == 4 && (
+                    (sig[0] == 0x49.toByte() && sig[1] == 0x49.toByte() && sig[2] == 0x2a.toByte() && sig[3] == 0x00.toByte()) ||
+                    (sig[0] == 0x4d.toByte() && sig[1] == 0x4d.toByte() && sig[2] == 0x00.toByte() && sig[3] == 0x2a.toByte()))
+                if (output.length() < 1024 || !valid) {
+                    output.delete()
+                    throw IllegalStateException("Response is not a valid GeoTIFF. Check API key, DEM product and AOI.")
+                }
+                runOnUiThread {
+                    hideToolProgress()
+                    status.text = "DEM downloaded • ${output.name} • importing raster…"
+                    importRaster(output, "OpenTopography $product")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    hideToolProgress()
+                    status.text = "OpenTopography download failed"
+                    message("DEM download failed:\n\n${e.message}")
+                }
+            }
+        }.start()
+    }
 
     private fun importSharedRasterIfPending() {
         val uri = pendingExternalRaster ?: return
