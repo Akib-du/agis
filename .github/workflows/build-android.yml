@@ -1,4 +1,5 @@
 name: Build aGIS Android APK
+# CI retrigger after fixing the OpenTopography plugin Kotlin compilation issue.
 
 on:
   pull_request:
