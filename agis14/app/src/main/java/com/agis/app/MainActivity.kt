@@ -1465,7 +1465,7 @@ class MainActivity : Activity() {
         if (sym.renderer == 0 || sym.attributeField.isBlank()) return Expression.color(Color.parseColor(fallback))
         val field = sym.attributeField
         val values = layer.features.mapNotNull { it.attributes[field]?.takeIf { v -> v.isNotBlank() } }.distinct()
-        val rampColors = vectorRampColors(sym.colorRamp)
+        val rampColors = vectorRampColors(sym.colorRamp, sym.customColorRamp)
         if (sym.renderer == 1) {
             val args = mutableListOf<Expression>(Expression.get(field))
             values.take(12).forEachIndexed { index, value ->
@@ -1488,13 +1488,12 @@ class MainActivity : Activity() {
         return Expression("step", Expression("to-number", Expression.get(field)), *args.drop(1).toTypedArray())
     }
 
-    private fun vectorRampColors(index: Int): List<String> = when (index) {
-        1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
-        2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB")
+    private fun vectorRampColors(index: Int, customColors: List<String> = emptyList()): List<String> = when (index) {
         0 -> listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD")
         1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
         2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB")
         3 -> listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921")
+        5 -> customColors.takeIf { it.size >= 2 } ?: listOf("#440154", "#FDE725")
         else -> listOf("#313695", "#4575B4", "#FFFFBF", "#F46D43", "#A50026")
     }
 
@@ -1518,6 +1517,111 @@ class MainActivity : Activity() {
             topMargin = dp(2); bottomMargin = dp(5)
         })
         return strip
+    }
+
+    private fun showCustomRampEditor(initialColors: List<String>, onApply: (List<String>) -> Unit) {
+        val colors = initialColors.toMutableList().ifEmpty { mutableListOf("#440154", "#FDE725") }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val previewBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val stopsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(TextView(this).apply {
+            text = "CUSTOM COLOR RAMP"; textSize = 11f; setTypeface(null, 1)
+            setTextColor(uiMuted); setPadding(0, dp(4), 0, dp(4))
+        })
+        panel.addView(previewBox, LinearLayout.LayoutParams(-1, dp(38)))
+        panel.addView(TextView(this).apply {
+            text = "COLOR STOPS • evenly spaced from minimum to maximum value"
+            textSize = 10f; setTypeface(null, 1); setTextColor(uiMuted)
+            setPadding(0, dp(12), 0, dp(5))
+        })
+        panel.addView(stopsBox)
+        fun updatePreview() {
+            previewBox.removeAllViews()
+            val strip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = rounded(0xffdce3e9.toInt(), dp(5))
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+            }
+            colors.forEach { color ->
+                strip.addView(View(this).apply { setBackgroundColor(Color.parseColor(color)) },
+                    LinearLayout.LayoutParams(0, dp(28), 1f))
+            }
+            previewBox.addView(strip)
+        }
+        fun editStop(index: Int) {
+            val input = EditText(this).apply {
+                setText(colors[index]); setSelection(text.length)
+                hint = "#RRGGBB"; setSingleLine(true)
+            }
+            AlertDialog.Builder(this).setTitle("Color stop ${index + 1}")
+                .setMessage("Enter a HEX color, for example #2D9CDB")
+                .setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use color") { _, _ ->
+                    val value = input.text.toString().trim().uppercase(Locale.ROOT)
+                    if (!value.matches(Regex("#[0-9A-F]{6}"))) {
+                        message("Use a valid HEX color in #RRGGBB format.")
+                    } else {
+                        colors[index] = value
+                        updatePreview()
+                        renderStops()
+                    }
+                }.show()
+        }
+        fun renderStops() {
+            stopsBox.removeAllViews()
+            colors.forEachIndexed { index, color ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(3), 0, dp(3))
+                }
+                row.addView(TextView(this).apply {
+                    text = "Stop ${index + 1}"; textSize = 12f; setTextColor(uiText)
+                }, LinearLayout.LayoutParams(0, dp(40), 1f))
+                val swatch = TextView(this).apply {
+                    text = color; textSize = 11f; setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), 0)
+                    background = rounded(Color.parseColor(color), dp(5))
+                    setOnClickListener { editStop(index) }
+                    contentDescription = "Tap to change color"
+                }
+                row.addView(swatch, LinearLayout.LayoutParams(dp(112), dp(36)))
+                row.addView(smallButton("Edit") { editStop(index) })
+                row.addView(smallButton("×") {
+                    if (colors.size > 2) {
+                        colors.removeAt(index); renderStops(); updatePreview()
+                    } else message("A color ramp needs at least two color stops.")
+                })
+                stopsBox.addView(row)
+            }
+        }
+        panel.addView(smallButton("+ Add color stop") {
+            if (colors.size >= 12) message("A custom ramp can contain up to 12 color stops.")
+            else {
+                colors.add("#FFFFFF")
+                renderStops(); updatePreview()
+            }
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(7) })
+        updatePreview()
+        renderStops()
+        val dialog = AlertDialog.Builder(this).setTitle("Customize Color Ramp")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Apply ramp", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (colors.size < 2) {
+                    message("Add at least two color stops.")
+                    return@setOnClickListener
+                }
+                onApply(colors.toList())
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     private fun showVectorSymbology(layer: GisLayer) {
@@ -1546,19 +1650,30 @@ class MainActivity : Activity() {
         val fields = layer.features.flatMap { it.attributes.keys }.distinct().ifEmpty { listOf("(No attributes)") }
         val field = spinner(if (sym.renderer == 2) "Value field (numeric)" else "Value field", fields,
             fields.indexOf(sym.attributeField).coerceAtLeast(0))
-        val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu")
+        val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu", "Custom…")
+        var customRampColors = sym.customColorRamp.toList()
         val ramp = spinner("Color scheme", ramps, sym.colorRamp)
-        val vectorRampPreview = addPalettePreview(panel, vectorRampColors(sym.colorRamp))
+        val vectorRampPreview = addPalettePreview(panel, vectorRampColors(sym.colorRamp, customRampColors))
+        fun updateVectorRampPreview(position: Int) {
+            vectorRampPreview.removeAllViews()
+            vectorRampColors(position, customRampColors).forEach { color ->
+                vectorRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
+                    LinearLayout.LayoutParams(0, dp(22), 1f))
+            }
+        }
         ramp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                vectorRampPreview.removeAllViews()
-                vectorRampColors(position).forEach { color ->
-                    vectorRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
-                        LinearLayout.LayoutParams(0, dp(22), 1f))
-                }
+                updateVectorRampPreview(position)
             }
         }
+        panel.addView(smallButton("Customize color ramp…") {
+            showCustomRampEditor(customRampColors) { edited ->
+                customRampColors = edited
+                ramp.setSelection(5)
+                updateVectorRampPreview(5)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(40)))
         val palette = listOf("#70A7D8", "#2D9CDB", "#27AE60", "#F2994A", "#9B51E0", "#D65B48", "#F2C94C", "#16A085")
         val baseColor = spinner(if (isPoint) "Marker fill" else if (isPolygon) "Polygon fill" else "Line color",
             palette, palette.indexOf(if (isPoint) sym.pointColor else if (isPolygon) sym.fillColor else sym.lineColor).coerceAtLeast(0))
@@ -1594,6 +1709,7 @@ class MainActivity : Activity() {
                 sym.renderer = renderer.selectedItemPosition
                 sym.attributeField = if (sym.renderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
                 sym.colorRamp = ramp.selectedItemPosition
+                sym.customColorRamp = customRampColors
                 val color = palette[baseColor.selectedItemPosition]
                 if (isPoint) sym.pointColor = color else if (isPolygon) sym.fillColor = color else sym.lineColor = color
                 sym.outlineColor = palette[outline.selectedItemPosition]
@@ -1651,8 +1767,8 @@ class MainActivity : Activity() {
         val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale"),raster.renderer)
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
         val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
-        val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet")
-        val rasterRampColors = listOf(
+        val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
+        val predefinedRasterRamps = listOf(
             listOf("#000000", "#FFFFFF"),
             listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),
             listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB"),
@@ -1660,21 +1776,35 @@ class MainActivity : Activity() {
             listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921"),
             listOf("#000080", "#00FFFF", "#00FF00", "#FFFF00", "#800000")
         )
+        var customRasterRampColors = raster.customColorRamp.toList()
+        fun rasterColors(position: Int): List<String> =
+            if (position == 6) customRasterRampColors else predefinedRasterRamps[position]
         val ramp=spinner("COLOR SCHEME",ramps,raster.colorRamp)
-        val rasterRampPreview=addPalettePreview(panel,rasterRampColors[raster.colorRamp.coerceIn(rasterRampColors.indices)])
+        val rasterRampPreview=addPalettePreview(panel,rasterColors(raster.colorRamp.coerceIn(ramps.indices)))
+        fun updateRasterRampPreview(position: Int) {
+            rasterRampPreview.removeAllViews()
+            rasterColors(position).forEach { color ->
+                rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
+                    LinearLayout.LayoutParams(0, dp(22), 1f))
+            }
+        }
         ramp.onItemSelectedListener=object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                rasterRampPreview.removeAllViews()
-                rasterRampColors[position].forEach { color ->
-                    rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
-                        LinearLayout.LayoutParams(0, dp(22), 1f))
+                updateRasterRampPreview(position)
+                if (position == 6 || position != raster.colorRamp) {
+                    if (renderer.selectedItemPosition == 0) renderer.setSelection(1)
                 }
-                // A color ramp is meaningful for the single-band pseudocolor renderer.
-                // Switch automatically when the user changes the ramp from RGB mode.
-                if (position != raster.colorRamp && renderer.selectedItemPosition == 0) renderer.setSelection(1)
             }
         }
+        panel.addView(smallButton("Customize color ramp…") {
+            showCustomRampEditor(customRasterRampColors) { edited ->
+                customRasterRampColors = edited
+                ramp.setSelection(6)
+                updateRasterRampPreview(6)
+                renderer.setSelection(1)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(40)))
         val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
         panel.addView(reverse)
         val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
@@ -1689,11 +1819,11 @@ class MainActivity : Activity() {
                 Thread {
                     try {
                         val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse))
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList()))
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse
+                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
                         runOnUiThread {
                             render()
                             refresh()
