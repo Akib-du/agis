@@ -324,6 +324,10 @@ def execute_python(code):
 
             plt.show = _agis_show
             namespace.setdefault("plt", plt)
+            # Make the public ArcPy-inspired API importable and available as agis/ag.
+            import agis as _agis_module
+            namespace.setdefault("agis", _agis_module)
+            namespace.setdefault("ag", _agis_module)
             exec(compile(str(code), "<aGIS-Python-Window>", "exec"), namespace, namespace)
         text = output.getvalue()
         return text if text.strip() else "Code executed successfully."
