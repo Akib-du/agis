@@ -1414,7 +1414,7 @@ class MainActivity : Activity() {
         heading("SYNTAX & EXAMPLES")
         panel.addView(TextView(this).apply {
             text = "NDVI: (A - B) / (A + B)\nEVI: 2.5 * ((A - B) / (A + 6 * B - 7.5 * C + 1))\nThreshold: Con(A > 0.3, 1, 0)\nNoData test: IsNull(A)\nInputs must share the same CRS, cell size, extent and pixel alignment."
-            textSize = 11f; setTextColor(0xff526779.toInt); setPadding(4, 4, 4, 8)
+            textSize = 11f; setTextColor(0xff526779.toInt()); setPadding(4, 4, 4, 8)
         })
         heading("OUTPUT")
         val outputName = EditText(this).apply { setText("Raster_Calculator"); hint = "Output raster name" }
@@ -1442,8 +1442,6 @@ class MainActivity : Activity() {
                 }
             }.setNegativeButton("Cancel", null).show()
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun rasterReprojectDialog(raster: GisRasterLayer) {
         val crs = EditText(this).apply { setText("EPSG:32646"); hint = "Target CRS, e.g. EPSG:4326" }
