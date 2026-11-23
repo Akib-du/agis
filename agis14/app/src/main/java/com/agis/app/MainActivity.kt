@@ -1433,6 +1433,7 @@ class MainActivity : Activity() {
         val aoi=Spinner(this)
         aoi.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("Current map extent","Draw polygon on map"))
         panel.addView(aoi,LinearLayout.LayoutParams(-1,dp(42)))
+        if (pendingImageryPolygon != null) aoi.setSelection(1)
         panel.addView(TextView(this).apply { text="Search uses the AOI to find intersecting scenes. Downloads are original full scene tiles."; textSize=10f; setTextColor(uiMuted); setPadding(0,dp(6),0,dp(4)) })
         val d=AlertDialog.Builder(this).setTitle("Satellite Imagery Downloader").setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Cancel",null).setPositiveButton("Search scenes",null).create()
         d.setOnShowListener {
