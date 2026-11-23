@@ -1630,14 +1630,18 @@ class MainActivity : Activity() {
                     text = "Stop ${index + 1}"; textSize = 12f; setTextColor(uiText)
                 }, LinearLayout.LayoutParams(0, dp(40), 1f))
                 val swatch = TextView(this).apply {
-                    text = color; textSize = 11f; setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), 0)
-                    background = rounded(Color.parseColor(color), dp(5))
+                    text = ""
+                    gravity = Gravity.CENTER
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.parseColor(color))
+                        setStroke(dp(1), 0xffaeb8c2.toInt())
+                        cornerRadius = dp(5).toFloat()
+                    }
                     setOnClickListener { editStop(index) }
-                    contentDescription = "Tap to change color"
+                    contentDescription = "Tap to choose a color from the palette"
                 }
-                row.addView(swatch, LinearLayout.LayoutParams(dp(112), dp(36)))
-                row.addView(smallButton("Edit") { editStop(index) })
+                row.addView(swatch, LinearLayout.LayoutParams(dp(48), dp(36)))
+                row.addView(smallButton("Choose color") { editStop(index) })
                 row.addView(smallButton("×") {
                     if (colors.size > 2) {
                         colors.removeAt(index); renderStops(); updatePreview()
