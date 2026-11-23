@@ -95,6 +95,7 @@ data class GisRasterLayer(
     var renderer: Int = 0,
     var band: Int = 1,
     var colorRamp: Int = 0,
+    var classCount: Int = 5,
     var reverseRamp: Boolean = false,
     var rasterMin: Double = Double.NaN,
     var rasterMax: Double = Double.NaN,
