@@ -127,7 +127,8 @@ jobs:
               assert "Version: 3.11.1" in metadata
               assert "Requires-Python: >=3.11" in metadata
               assert "Requires-Dist: numpy>=1.25" in metadata
-              print("\\n".join(line for line in metadata.splitlines() if line.startswith(("Name:", "Version:", "Requires-Python:", "Requires-Dist: numpy"))))
+              newline = chr(10)
+              print(newline.join(line for line in metadata.splitlines() if line.startswith(("Name:", "Version:", "Requires-Python:", "Requires-Dist: numpy"))))
               extensions = [n for n in names if n.startswith("matplotlib/") and n.endswith(".so")]
               assert len(extensions) == 8, f"Expected 8 Matplotlib extensions, found {len(extensions)}"
               assert "matplotlib.libs/libc++_shared-d523468d.so" in names
@@ -151,7 +152,7 @@ jobs:
                   assert min(alignments) >= 16384, f"16 KB ELF alignment missing: {relative}: {alignments}"
                   checked += 1
           digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-          (root / "SHA256SUMS").write_text(f"{digest}  {wheel.name}\\n")
+          (root / "SHA256SUMS").write_text(f"{digest}  {wheel.name}" + chr(10))
           print(f"Verified {checked} AArch64 extension modules: libpython linkage and 16 KB ELF alignment")
           print(f"Wheel SHA256: {digest}")
           print(f"Wheel ready: {wheel} ({wheel.stat().st_size:,} bytes)")
