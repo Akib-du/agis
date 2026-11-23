@@ -600,7 +600,7 @@ class MainActivity : Activity() {
             .setPositiveButton("New Project") { _, _ ->
                 layers.clear(); rasters.clear(); layerOrder.clear(); active = 0; selectedLayer = -1; selectedFeature = -1
                 sketch.clear(); mode = null; currentProjectUri = null
-                undoHistory.clear(); redoHistory.clear(); rasterStyleIds.clear(); vectorStyleIds.clear()
+                undoHistory.clear(); redoHistory.clear()
                 map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(23.81, 90.41), 6.0))
                 render(); refresh(); status.text = "New blank project"
             }.show()
