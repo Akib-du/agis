@@ -1236,7 +1236,9 @@ class MainActivity : Activity() {
                     topLeftLon = tl.getDouble(0), topLeftLat = tl.getDouble(1),
                     topRightLon = tr.getDouble(0), topRightLat = tr.getDouble(1),
                     bottomRightLon = br.getDouble(0), bottomRightLat = br.getDouble(1),
-                    bottomLeftLon = bl.getDouble(0), bottomLeftLat = bl.getDouble(1)
+                    bottomLeftLon = bl.getDouble(0), bottomLeftLat = bl.getDouble(1),
+                    rasterMin = metadata.optDouble("minValue", Double.NaN),
+                    rasterMax = metadata.optDouble("maxValue", Double.NaN)
                 )
                 runOnUiThread {
                     rasters.add(overlay); render(); refresh()
@@ -1498,6 +1500,9 @@ class MainActivity : Activity() {
                     }
                 } })
                 contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
+                contents.addView(rasterLegendView(raster), LinearLayout.LayoutParams(-1, dp(66)).apply {
+                    setMargins(dp(34), 0, dp(4), dp(5))
+                })
             }
         }
         if (layers.isNotEmpty()) {
@@ -1534,6 +1539,39 @@ class MainActivity : Activity() {
         }
     }
 
+
+
+    private fun rasterLegendView(raster: GisRasterLayer): View {
+        val colors = when (raster.colorRamp) {
+            1 -> listOf(0xff440154.toInt(), 0xff3b528b.toInt(), 0xff21918c.toInt(), 0xff5ec962.toInt(), 0xfffde725.toInt())
+            2 -> listOf(0xff2850a0.toInt(), 0xff1e96be.toInt(), 0xff469650.toInt(), 0xffbeaa5a.toInt(), 0xff96643c.toInt(), 0xfff5f5eb.toInt())
+            3 -> listOf(0xff9e0142.toInt(), 0xffd53e4f.toInt(), 0xfff46d43.toInt(), 0xffabdda4.toInt(), 0xff66c2a5.toInt(), 0xff3288bd.toInt())
+            4 -> listOf(0xff0d0887.toInt(), 0xff7e03a8.toInt(), 0xffcc4778.toInt(), 0xfff89540.toInt(), 0xfff0f921.toInt())
+            5 -> listOf(0xff000080.toInt(), 0xff00ffff.toInt(), 0xff00ff00.toInt(), 0xffffff00.toInt(), 0xff800000.toInt())
+            6 -> raster.customColorRamp.mapNotNull { runCatching { android.graphics.Color.parseColor(it) }.getOrNull() }.ifEmpty { listOf(Color.BLACK, Color.WHITE) }
+            else -> listOf(Color.BLACK, Color.WHITE)
+        }.let { if (raster.reverseRamp) it.reversed() else it }
+        val bar = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, colors.toIntArray()
+            ).apply { cornerRadius = dp(1).toFloat(); setStroke(dp(1), 0xff9aa5ad.toInt()) }
+        }
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, 0, 0) }
+        labels.addView(TextView(this).apply {
+            text = if (raster.rasterMax.isFinite()) String.format(Locale.US, "%.6f", raster.rasterMax) else "Max: —"
+            textSize = 10f; setTextColor(uiText)
+        })
+        labels.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        labels.addView(TextView(this).apply {
+            text = if (raster.rasterMin.isFinite()) String.format(Locale.US, "%.6f", raster.rasterMin) else "Min: —"
+            textSize = 10f; setTextColor(uiText)
+        })
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(bar, LinearLayout.LayoutParams(dp(22), dp(58)))
+            addView(labels, LinearLayout.LayoutParams(0, dp(58), 1f))
+        }
+    }
 
     private fun renameRaster(raster: GisRasterLayer) {
         val input = EditText(this).apply {
