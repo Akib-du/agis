@@ -115,9 +115,16 @@ object PythonEngine {
             .callAttr("raster_clip_by_geojson", input, output, geoJson, mode).toString()
     }
 
-    fun rasterCalculatorMulti(context: Context, inputsJson: String, expression: String, output: String): String {
+    fun rasterCalculatorMulti(context: Context, inputsJson: String, expression: String,
+                              output: String, resampling: String = "bilinear"): String {
         start(context)
         return Python.getInstance().getModule("agis_runtime")
-            .callAttr("raster_calculator_multi", inputsJson, expression, output).toString()
+            .callAttr("raster_calculator_multi", inputsJson, expression, output, resampling).toString()
+    }
+
+    fun executePython(context: Context, code: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("execute_python", code).toString()
     }
 }
