@@ -394,6 +394,7 @@ class MainActivity : Activity() {
         val tools: List<Triple<String, String, () -> Unit>> = when (tab) {
             "Map" -> listOf(
                 Triple("＋", "New Project") { newProject() },
+                Triple("📂", "Open Project") { openProject() },
                 Triple("↶", "Undo") { undo() },
                 Triple("↷", "Redo") { redo() },
                 Triple("▣", "Save") { saveProject() },
@@ -912,7 +913,11 @@ class MainActivity : Activity() {
     }
 
     private fun openProject() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }, projectOpenCode)
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/octet-stream", "application/json"))
+        }, projectOpenCode)
     }
 
     private fun saveProject() {
@@ -941,7 +946,10 @@ class MainActivity : Activity() {
     private fun saveProjectAs() {
         pendingDocument = projectSnapshot()
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // .agis is the native project extension; the content is JSON internally.
+            // Use a generic MIME type so Android providers do not append ".json".
+            type = "application/octet-stream"
             putExtra(Intent.EXTRA_TITLE, "aGIS_Project.agis")
         }, projectSaveCode)
     }
