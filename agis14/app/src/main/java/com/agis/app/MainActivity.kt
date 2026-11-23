@@ -2820,6 +2820,16 @@ class MainActivity : Activity() {
             background = rounded(0xff17222d.toInt(), dp(6))
         }
         panel.addView(editor, LinearLayout.LayoutParams(-1, dp(230)))
+        editor.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val cursor = editor.selectionStart
+                if (cursor > 0 && cursor <= (s?.length ?: 0) && s?.get(cursor - 1) == '=') {
+                    editor.post { if (editor.hasFocus()) showLayerSuggestions() }
+                }
+            }
+        })
 
         val output = TextView(this).apply {
             text = "Output will appear here."; textSize = 11f
@@ -2853,6 +2863,7 @@ class MainActivity : Activity() {
                 message("No raster or vector layers are currently available in Contents.")
                 return
             }
+            var layerDialog: AlertDialog? = null
             val list = ListView(this).apply {
                 divider = android.graphics.drawable.ColorDrawable(0xff405365.toInt())
                 dividerHeight = dp(1)
@@ -2874,15 +2885,14 @@ class MainActivity : Activity() {
                         else layers.firstOrNull { it.name == item.first && File(File(cacheDir, "python_layers"), "${it.id}.geojson").absolutePath == item.third }?.id
                     if (id != null) insertAtCursor("agis.get_layer(${JSONObject.quote(item.first)}, layer_id=${JSONObject.quote(id)})")
                     else insertAtCursor("agis.get_layer(${JSONObject.quote(item.first)})")
-                    (tag as? AlertDialog)?.dismiss()
+                    layerDialog?.dismiss()
                 }
             }
-            val dialog = AlertDialog.Builder(this).setTitle("Insert Contents Layer")
+            layerDialog = AlertDialog.Builder(this).setTitle("Insert Contents Layer")
                 .setView(list.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(300)) })
                 .setNegativeButton("Close", null).create()
-            list.tag = dialog
-            dialog.show()
-            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(420))
+            layerDialog?.show()
+            layerDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(420))
         }
 
         val actions = LinearLayout(this).apply {
