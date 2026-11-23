@@ -351,19 +351,14 @@ def vector_to_raster(geojson_text, output_path, pixel_size):
         pass
     return output_path
 
+
 def raster_clip_by_geojson(input_path, output_path, geojson_text, mode="mask",
                            all_touched=False):
-    """Clip a raster using a loaded vector layer's GeoJSON geometries.
-
-    mode='extent' crops to the vector layer's bounding rectangle.
-    mode='mask' crops to polygon boundaries and sets outside pixels to NoData.
-    GeoJSON coordinates are assumed EPSG:4326, matching the app's vector model.
-    """
+    """Clip raster using a loaded GeoJSON vector layer (EPSG:4326)."""
     import json
     import rasterio
     from rasterio.mask import mask
     from rasterio.warp import transform_geom
-    from shapely.geometry import shape, mapping, box
 
     try:
         document = json.loads(geojson_text)
@@ -375,51 +370,55 @@ def raster_clip_by_geojson(input_path, output_path, geojson_text, mode="mask",
         features = [document]
     else:
         raise ValueError("Vector layer must be a GeoJSON Feature or FeatureCollection")
-    geometries = []
-    for feature in features:
-        geometry = feature.get("geometry")
-        if geometry:
-            geometries.append(shape(geometry))
-    geometries = [g for g in geometries if not g.is_empty]
+    geometries = [f.get("geometry") for f in features if f.get("geometry")]
     if not geometries:
         raise ValueError("Selected vector layer contains no usable geometries")
 
     with rasterio.open(input_path) as src:
         if src.crs is None:
             raise ValueError("Input raster has no CRS; cannot align the vector clip layer")
-        # The app's in-memory vector layers use longitude/latitude (EPSG:4326).
         projected = [
-            transform_geom("EPSG:4326", src.crs, mapping(g), precision=-1)
-            for g in geometries
+            transform_geom("EPSG:4326", src.crs, geometry, precision=-1)
+            for geometry in geometries
         ]
         if mode == "extent":
-            from shapely.ops import unary_union
-            merged = unary_union([shape(g) for g in projected])
-            clip_shapes = [mapping(box(*merged.bounds))]
-            crop = True
-            filled = True
+            # Compute the union bounding rectangle directly from GeoJSON coordinates.
+            xs, ys = [], []
+            def collect(value):
+                if isinstance(value, (list, tuple)):
+                    if len(value) >= 2 and isinstance(value[0], (int, float)) and isinstance(value[1], (int, float)):
+                        xs.append(float(value[0])); ys.append(float(value[1]))
+                    else:
+                        for child in value:
+                            collect(child)
+            for geometry in projected:
+                collect(geometry.get("coordinates", []))
+            if not xs or not ys:
+                raise ValueError("Could not calculate the vector layer extent")
+            min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+            clip_shapes = [{
+                "type": "Polygon",
+                "coordinates": [[
+                    [min_x, min_y], [max_x, min_y], [max_x, max_y],
+                    [min_x, max_y], [min_x, min_y]
+                ]]
+            }]
         elif mode == "mask":
             clip_shapes = projected
-            crop = True
-            filled = True
         else:
             raise ValueError("Clip mode must be 'extent' or 'mask'")
 
-        nodata = src.nodata
-        if nodata is None:
-            nodata = 0
+        nodata = src.nodata if src.nodata is not None else 0
         try:
             data, transform = mask(
-                src, clip_shapes, crop=crop, all_touched=bool(all_touched),
-                nodata=nodata, filled=filled
+                src, clip_shapes, crop=True, all_touched=bool(all_touched),
+                nodata=nodata, filled=True
             )
         except ValueError as exc:
             raise ValueError("Selected vector layer does not overlap the raster: " + str(exc))
         profile = src.profile.copy()
-        profile.update(
-            driver="GTiff", height=data.shape[1], width=data.shape[2],
-            transform=transform, nodata=nodata, compress="deflate"
-        )
+        profile.update(driver="GTiff", height=data.shape[1], width=data.shape[2],
+                       transform=transform, nodata=nodata, compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
             dst.write(data)
     return output_path
