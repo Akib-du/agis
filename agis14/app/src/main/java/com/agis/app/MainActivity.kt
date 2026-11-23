@@ -1534,7 +1534,7 @@ class MainActivity : Activity() {
             list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
             if(previewUrl!=null) Thread {
                 val bitmap=runCatching {
-                    val conn=URL(previewUrl).openConnection() as HttpURLConnection
+                    val conn=URL(resolveSatelliteAssetUrl(previewUrl)).openConnection() as HttpURLConnection
                     conn.connectTimeout=15000; conn.readTimeout=30000
                     conn.inputStream.use { BitmapFactory.decodeStream(it) }.also { conn.disconnect() }
                 }.getOrNull()
@@ -1557,6 +1557,18 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun resolveSatelliteAssetUrl(href:String):String {
+        if(!href.contains(".blob.core.windows.net",true)) return href
+        val endpoint="https://planetarycomputer.microsoft.com/api/sas/v1/sign?href="+URLEncoder.encode(href,"UTF-8")
+        val connection=URL(endpoint).openConnection() as HttpURLConnection
+        connection.connectTimeout=20000; connection.readTimeout=30000
+        val code=connection.responseCode
+        val raw=(if(code in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }
+        connection.disconnect()
+        if(code !in 200..299) error("Could not authorize Planetary Computer asset (HTTP $code): "+raw.take(250))
+        return runCatching { org.json.JSONObject(raw).optString("href").takeIf { it.isNotBlank() } ?: raw.trim().trim('"') }.getOrElse { raw.trim().trim('"') }
+    }
+
     private fun downloadSatelliteScene(scene:org.json.JSONObject, bands:List<String>) {
         showToolProgress("Downloading satellite bands…")
         Thread {
@@ -1569,8 +1581,9 @@ class MainActivity : Activity() {
                 val files=mutableListOf<Pair<File,String>>()
                 bands.forEach { band ->
                     val asset=assets.optJSONObject(band) ?: error("Band "+band+" is unavailable in this scene.")
-                    val href=asset.optString("href","")
-                    require(href.startsWith("https://")) { "No public HTTPS URL for band "+band }
+                    val rawHref=asset.optString("href","")
+                    require(rawHref.startsWith("https://")) { "No HTTPS URL for band "+band }
+                    val href=resolveSatelliteAssetUrl(rawHref)
                     val out=File(dir,id+"_"+band+".tif")
                     val c=URL(href).openConnection() as HttpURLConnection
                     c.connectTimeout=30000; c.readTimeout=300000
