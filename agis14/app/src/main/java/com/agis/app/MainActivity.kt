@@ -82,6 +82,9 @@ class MainActivity : Activity() {
     private var dragStartRadius = 1.0
     private var pendingExportFile: File? = null
     private var pendingRasterOutput: File? = null
+    private var pendingWebMapFile: File? = null
+    private val webMapSaveCode = 28
+    private var currentBasemap = "Satellite imagery"
     private var pendingStopEditingAfterSave = false
     private var lastSketchTapTime = 0L
     private var lastSketchTapX = 0f
@@ -516,8 +519,8 @@ class MainActivity : Activity() {
             "Share" -> listOf(
                 Triple("⇧", "Export Map") { showLayout() }, Triple("▤", "Export Layout") { showLayout() },
                 Triple("⇧", "Export Data") { conversionToolbox() }, Triple("▣", "Package Project") { saveProject() },
-                Triple("◎", "Share Map") { message("Web map sharing is not yet available") },
-                Triple("◉", "Web Map") { message("Web map publishing is not yet available") },
+                Triple("◎", "Share Map") { exportWebMap() },
+                Triple("◉", "Web Map (HTML)") { exportWebMap() },
                 Triple("▤", "Print") { showLayout() }
             )
             else -> listOf(
@@ -534,6 +537,7 @@ class MainActivity : Activity() {
     }
 
     private fun setBasemap(choice: String) {
+        currentBasemap = choice
         map?.setStyle(Style.Builder().fromJson(basemapStyle(choice))) { render() }
         if (::status.isInitialized) status.text = "$choice basemap selected"
     }
@@ -1104,6 +1108,7 @@ class MainActivity : Activity() {
                     status.text = "Project opened • ${layers.size} vector layers (raster previews are not yet stored in .agis projects)"
                 }
                 saveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write(GeoJson.encode(layers[active]).toByteArray()) }; status.text = "GeoJSON exported" }
+                webMapSaveCode -> { val source = pendingWebMapFile ?: error("Web map HTML output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Web map HTML exported: ${displayName(uri)}"; pendingWebMapFile = null }
                 exportCode -> { val source = pendingExportFile ?: error("Export output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Export saved: ${displayName(uri)}"; pendingExportFile = null }
                 rasterSaveCode -> { val source = pendingRasterOutput ?: error("Raster output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Raster output saved: ${displayName(uri)}"; pendingRasterOutput = null }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
@@ -3418,6 +3423,39 @@ class MainActivity : Activity() {
                 })
                 geometry.geometryChanged(); render(); refresh(); status.text = "Feature resized by factor $scale"
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun exportWebMap() {
+        val camera = map?.cameraPosition
+        val center = camera?.target ?: LatLng(23.81, 90.41)
+        val zoom = camera?.zoom ?: 6.0
+        status.text = "Preparing standalone HTML web map…"
+        showToolProgress("Building web map HTML")
+        Thread {
+            val result = runCatching {
+                val html = WebMapExporter.build(layers.toList(), rasters.toList(),
+                    center.latitude, center.longitude, zoom, currentBasemap)
+                File(cacheDir, "aGIS_Web_Map_${System.currentTimeMillis()}.html").apply {
+                    writeText(html, Charsets.UTF_8)
+                }
+            }
+            runOnUiThread {
+                result.onSuccess { file ->
+                    pendingWebMapFile = file
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/html"
+                        putExtra(Intent.EXTRA_TITLE, "aGIS_Web_Map.html")
+                    }, webMapSaveCode)
+                    status.text = "Web map ready • choose where to save the HTML file"
+                    hideToolProgress()
+                }.onFailure {
+                    hideToolProgress()
+                    status.text = "Web map export failed"
+                    message("Could not create web map HTML.\\n\\n${it.message}")
+                }
+            }
+        }.start()
     }
 
     private fun showLayout() { LayoutSession.set(layers.toList(), rasters.toList()); startActivity(Intent(this, LayoutActivity::class.java)) }
