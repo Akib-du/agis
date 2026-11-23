@@ -927,8 +927,14 @@ class MainActivity : Activity() {
                 row.addView(CheckBox(this).apply { isChecked = raster.visible; setOnCheckedChangeListener { _, visible -> raster.visible = visible; render() } })
                 row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(smallButton("Style") { showRasterSymbology(raster) })
-                row.addView(smallButton("⋮") { menu(raster.name, listOf("Symbology", "Zoom to raster", "Remove raster")) { action ->
-                    when (action) { 0 -> showRasterSymbology(raster); 1 -> zoomRaster(raster); 2 -> { rasters.removeAt(i); render(); refresh() } }
+                row.addView(smallButton("⋮") { menu(raster.name, listOf("Symbology", "Rename raster", "Export raster", "Zoom to raster", "Remove raster")) { action ->
+                    when (action) {
+                        0 -> showRasterSymbology(raster)
+                        1 -> renameRaster(raster)
+                        2 -> exportRaster(raster)
+                        3 -> zoomRaster(raster)
+                        4 -> { rasters.removeAt(i); render(); refresh() }
+                    }
                 } })
                 contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
             }
@@ -946,6 +952,47 @@ class MainActivity : Activity() {
                 row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
                 row.addView(smallButton("⋮") { active = i; layerMenu() })
                 contents.addView(row)
+            }
+        }
+    }
+
+
+    private fun renameRaster(raster: GisRasterLayer) {
+        val input = EditText(this).apply {
+            setText(raster.name)
+            setSelection(text.length)
+            hint = "Raster layer name"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename raster layer")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val newName = input.text.toString().trim()
+                if (newName.isBlank()) {
+                    message("Raster layer name cannot be empty")
+                } else {
+                    raster.name = newName
+                    refresh()
+                    status.text = "Raster layer renamed to $newName"
+                }
+            }
+            .show()
+    }
+
+    private fun exportRaster(raster: GisRasterLayer) {
+        if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) {
+            message("Original raster source is unavailable. Re-add the source raster before exporting.")
+            return
+        }
+        menu("Export raster • \${raster.name}", listOf("GeoTIFF (.tif)", "PNG (.png)", "JPEG (.jpg)", "VRT (.vrt)")) { format ->
+            val drivers = listOf("GTiff", "PNG", "JPEG", "VRT")
+            val extensions = listOf("tif", "png", "jpg", "vrt")
+            val safeName = raster.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Raster" }
+            status.text = "Exporting \${raster.name}…"
+            runRasterJob("\${safeName}_Export", extensions[format]) { output ->
+                PythonEngine.rasterConvert(this, raster.sourcePath, output.absolutePath, drivers[format])
             }
         }
     }
