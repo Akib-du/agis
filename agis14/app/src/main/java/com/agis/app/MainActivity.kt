@@ -351,6 +351,7 @@ class MainActivity : Activity() {
                 Triple("◎", "Full Extent") { map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(23.81, 90.41), 6.0)) },
                 Triple("⌁", "Measure") { message("Measure tool will be added in a later update") },
                 Triple("ⓘ", "Identify") { mode = "Identify"; status.text = "Tap a feature to identify" },
+                Triple("🎨", "Symbology") { if (layers.isNotEmpty()) showVectorSymbology(layers[active.coerceIn(layers.indices)]) else message("Load a vector layer first") },
                 Triple("＋", "Add Data") { openData() }
             )
             "Insert" -> listOf(
@@ -1245,7 +1246,7 @@ class MainActivity : Activity() {
             args.add(Expression.literal(min + (max - min) * i / 5.0))
             args.add(Expression.color(Color.parseColor(rampColors[i.coerceAtMost(rampColors.lastIndex)])))
         }
-        return Expression("step", *args.toTypedArray())
+        return Expression("step", Expression("to-number", Expression.get(field)), *args.drop(1).toTypedArray())
     }
 
     private fun vectorRampColors(index: Int): List<String> = when (index) {
@@ -1288,7 +1289,7 @@ class MainActivity : Activity() {
         val baseColor = spinner(if (isPoint) "Marker fill" else if (isPolygon) "Polygon fill" else "Line color",
             palette, palette.indexOf(if (isPoint) sym.pointColor else if (isPolygon) sym.fillColor else sym.lineColor).coerceAtLeast(0))
         val outline = spinner("Outline / stroke color", palette, palette.indexOf(sym.outlineColor).coerceAtLeast(0))
-        heading("Opacity • \${(sym.opacity * 100).toInt()}%")
+        heading("Opacity • ${(sym.opacity * 100).toInt()}%")
         val opacity = SeekBar(this).apply { max = 100; progress = (sym.opacity * 100).toInt() }
         panel.addView(opacity, LinearLayout.LayoutParams(-1, dp(36)))
         heading(if (isPoint) "Marker size" else "Line width")
@@ -1309,7 +1310,7 @@ class MainActivity : Activity() {
                 ramp.isEnabled = position != 0
             }
         }
-        val dialog = AlertDialog.Builder(this).setTitle("Symbology  /  \${layer.name}")
+        val dialog = AlertDialog.Builder(this).setTitle("Symbology  /  ${layer.name}")
             .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Cancel", null).setNeutralButton("Reset", null)
             .setPositiveButton("Apply", null).create()
@@ -1325,7 +1326,7 @@ class MainActivity : Activity() {
                 if (isPoint) sym.pointSize = (thickness.progress.coerceAtLeast(1) / 2f)
                 else sym.lineWidth = (thickness.progress.coerceAtLeast(1) / 2f)
                 render(); refresh()
-                status.text = "\${layer.name} • \${listOf("Single Symbol", "Unique Values", "Graduated Colors")[sym.renderer]} applied"
+                status.text = "${layer.name} • ${listOf("Single Symbol", "Unique Values", "Graduated Colors")[sym.renderer]} applied"
                 dialog.dismiss()
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
