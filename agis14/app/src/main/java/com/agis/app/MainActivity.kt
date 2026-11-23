@@ -19,6 +19,7 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -731,7 +732,7 @@ class MainActivity : Activity() {
                 runCatching { style.removeSource("agis_vector_source_$id") }
             }
         }
-        layerOrder.forEach { token ->
+        layerOrder.asReversed().forEach { token ->
             val id = token.substringAfter(':')
             if (token.startsWith("R:")) {
                 val raster = rasters.firstOrNull { it.id == id } ?: return@forEach
