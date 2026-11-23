@@ -437,8 +437,8 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 }
                 if (frame.showGridLabels) {
                     val label = String.format(Locale.US, "%.${frame.gridPrecision}f°%s", kotlin.math.abs(longitude), if (longitude < 0) "W" else "E")
-                    if (frame.gridBottom) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + height + 18f, labelPaint)
-                    if (frame.gridTop) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top - 5f, labelPaint)
+                    if (frame.gridBottom) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + height - 4f, labelPaint)
+                    if (frame.gridTop) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + labelPaint.textSize + 2f, labelPaint)
                 }
                 longitude += interval
             }
@@ -453,8 +453,8 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 }
                 if (frame.showGridLabels) {
                     val label = String.format(Locale.US, "%.${frame.gridPrecision}f°%s", kotlin.math.abs(latitude), if (latitude < 0) "S" else "N")
-                    if (frame.gridLeft) c.drawText(label, left - labelPaint.measureText(label) - 6f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
-                    if (frame.gridRight) c.drawText(label, left + width + 6f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
+                    if (frame.gridLeft) c.drawText(label, left + 3f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
+                    if (frame.gridRight) c.drawText(label, left + width - labelPaint.measureText(label) - 3f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
                 }
                 latitude += interval
             }
