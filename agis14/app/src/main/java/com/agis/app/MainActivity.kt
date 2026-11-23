@@ -737,7 +737,7 @@ class MainActivity : Activity() {
                     "MultiPoint", "Line", "Polygon" -> {
                         sketch.add(point)
                         renderSketchOverlay()
-                        status.text = "\${mode} digitizing • \${sketch.size} vertices • tap Finish Sketch to save"
+                        status.text = "$drawingMode digitizing • ${sketch.size} vertices • tap Finish Sketch to save"
                     }
                 }
                 return true
