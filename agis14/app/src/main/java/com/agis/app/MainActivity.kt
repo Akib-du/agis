@@ -947,9 +947,9 @@ class MainActivity : Activity() {
         pendingDocument = projectSnapshot()
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            // .agis is the native project extension; the content is JSON internally.
-            // Use a generic MIME type so Android providers do not append ".json".
-            type = "application/octet-stream"
+            // Android document providers reliably create JSON documents with this MIME type.
+            // Keep the requested native filename; JSON is only the internal serialization.
+            type = "application/json"
             putExtra(Intent.EXTRA_TITLE, "aGIS_Project.agis")
         }, projectSaveCode)
     }
@@ -1036,7 +1036,16 @@ class MainActivity : Activity() {
         try {
             when (requestCode) {
                 projectSaveCode -> {
-                    contentResolver.openOutputStream(uri, "wt")!!.use { it.write((pendingDocument ?: "{}").toByteArray()) }
+                    val output = contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IllegalStateException("The selected location did not provide a writable file")
+                    output.use {
+                        it.write((pendingDocument ?: "{}").toByteArray(Charsets.UTF_8))
+                        it.flush()
+                    }
+                    runCatching {
+                        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        contentResolver.takePersistableUriPermission(uri, flags)
+                    }
                     currentProjectUri = uri
                     status.text = "Edits saved to project • ${displayName(uri)}"
                     if (pendingStopEditingAfterSave) {
@@ -1045,7 +1054,13 @@ class MainActivity : Activity() {
                     }
                 }
                 projectOpenCode -> {
-                    val loaded = contentResolver.openInputStream(uri)!!.bufferedReader().use { GisProject.decode(it.readText()) }
+                    runCatching {
+                        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        contentResolver.takePersistableUriPermission(uri, flags)
+                    }
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Could not read the selected project file")
+                    val loaded = input.bufferedReader(Charsets.UTF_8).use { GisProject.decode(it.readText()) }
                     layers.clear(); layers.addAll(loaded.layers); active = loaded.activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
                     rasters.clear(); currentProjectUri = uri
                     undoHistory.clear(); redoHistory.clear()
