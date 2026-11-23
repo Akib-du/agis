@@ -1910,32 +1910,141 @@ class MainActivity : Activity() {
         map?.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(north, east, south, west), 50))
     }
 
+
+    private fun showVectorProcessingDialog(
+        title: String,
+        needsSecondInput: Boolean = false,
+        outputDefault: String,
+        parameterLabel: String? = null,
+        parameterOptions: List<String> = emptyList(),
+        numericDefault: String? = null,
+        execute: (GisLayer, GisLayer?, String, String?, Int) -> GisLayer
+    ) {
+        if (layers.isEmpty()) { message("Load a vector layer first"); return }
+        if (needsSecondInput && layers.size < 2) { message("$title requires at least two vector layers"); return }
+
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
+        fun addLabel(label: String) {
+            panel.addView(TextView(this).apply {
+                text = label; textSize = 11f; setTypeface(null, 1); setTextColor(uiMuted)
+                setPadding(0, dp(9), 0, dp(4))
+            })
+        }
+        fun layerSpinner(prompt: String, excluded: Int? = null): Spinner {
+            val choices = listOf(prompt) + layers.indices.filter { it != excluded }.map {
+                "${layers[it].name}  •  ${layers[it].geometryType}  •  ${layers[it].features.size} features"
+            }
+            return Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, choices)
+                setSelection(0)
+            }
+        }
+
+        addLabel("INPUT LAYER")
+        val inputSpinner = layerSpinner("— Select input layer —")
+        panel.addView(inputSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+
+        var secondSpinner: Spinner? = null
+        if (needsSecondInput) {
+            addLabel(if (title == "Clip") "CLIP / MASK LAYER" else "SECOND INPUT LAYER")
+            secondSpinner = layerSpinner("— Select second layer —")
+            panel.addView(secondSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+
+        var numericInput: EditText? = null
+        var optionSpinner: Spinner? = null
+        if (parameterLabel != null && numericDefault != null) {
+            addLabel(parameterLabel)
+            numericInput = EditText(this).apply {
+                setText(numericDefault); inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setSingleLine(true); textSize = 14f; setTextColor(uiText); setPadding(dp(8), dp(5), dp(8), dp(5))
+                setBackgroundColor(0xff304354.toInt())
+            }
+            panel.addView(numericInput, LinearLayout.LayoutParams(-1, dp(46)))
+        } else if (parameterLabel != null && parameterOptions.isNotEmpty()) {
+            addLabel(parameterLabel)
+            optionSpinner = Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, parameterOptions)
+            }
+            panel.addView(optionSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+
+        addLabel("OUTPUT LAYER")
+        val outputName = EditText(this).apply {
+            setText(outputDefault); hint = "Output layer name"; setSingleLine(true); textSize = 14f
+            setTextColor(uiText); setPadding(dp(8), dp(5), dp(8), dp(5)); setBackgroundColor(0xff304354.toInt())
+        }
+        panel.addView(outputName, LinearLayout.LayoutParams(-1, dp(46)))
+        panel.addView(TextView(this).apply {
+            text = "The result will be added to the current project as a new vector layer."
+            textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(7), 0, dp(2))
+        })
+
+        val dialog = AlertDialog.Builder(this).setTitle("$title • Parameters")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Run", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val firstPosition = inputSpinner.selectedItemPosition
+                if (firstPosition <= 0) { message("Select an input layer before running $title"); return@setOnClickListener }
+                val firstIndex = firstPosition - 1
+                val secondIndex = if (secondSpinner != null) {
+                    val position = secondSpinner.selectedItemPosition
+                    if (position <= 0) { message("Select the second input layer before running $title"); return@setOnClickListener }
+                    val available = layers.indices.filter { it != firstIndex }
+                    available.getOrNull(position - 1) ?: run {
+                        message("Invalid second input layer"); return@setOnClickListener
+                    }
+                } else null
+                val name = outputName.text.toString().trim()
+                if (name.isBlank()) { message("Enter an output layer name"); return@setOnClickListener }
+                val parameter = numericInput?.text?.toString()?.trim() ?: optionSpinner?.selectedItemPosition?.toString()
+                if (numericInput != null && (parameter.isNullOrBlank() || parameter.toDoubleOrNull() == null || parameter.toDouble() <= 0.0)) {
+                    message("Enter a valid positive value for $parameterLabel"); return@setOnClickListener
+                }
+                try {
+                    val result = execute(layers[firstIndex], secondIndex?.let { layers[it] }, name, parameter, optionSpinner?.selectedItemPosition ?: 0)
+                    result.name = name
+                    pushUndo()
+                    layers.add(result); active = layers.lastIndex
+                    selectedLayer = -1; selectedFeature = -1
+                    render(); refresh()
+                    status.text = "$title completed • $name • ${result.features.size} feature(s)"
+                    dialog.dismiss()
+                } catch (e: Exception) { message(e.message ?: "$title failed") }
+            }
+        }
+        dialog.show()
+    }
+
     private fun buffer() {
-        if (layers.isEmpty()) return
-        val input = EditText(this).apply { setText("100"); inputType = 2 }
-        AlertDialog.Builder(this).setTitle("Buffer distance (metres)").setView(input).setPositiveButton("Run") { _, _ ->
-            try { layers.add(VectorAnalysis.buffer(layers[active], input.text.toString().toDouble())); active = layers.lastIndex; render(); refresh() }
-            catch (e: Exception) { message(e.message ?: "Buffer failed") }
-        }.show()
+        showVectorProcessingDialog("Buffer", outputDefault = "Buffer_Output",
+            parameterLabel = "BUFFER DISTANCE (METRES)", numericDefault = "100") { input, _, _, parameter, _ ->
+            VectorAnalysis.buffer(input, parameter!!.toDouble())
+        }
     }
 
     private fun clip() {
-        if (layers.size < 2) { message("Clip needs an input layer and a mask layer"); return }
-        menu("Select mask layer", layers.map { it.name }) { try { layers.add(VectorAnalysis.clip(layers[active], layers[it])); active = layers.lastIndex; render(); refresh() } catch (e: Exception) { message(e.message ?: "Clip failed") } }
+        showVectorProcessingDialog("Clip", needsSecondInput = true, outputDefault = "Clip_Output") { input, mask, _, _, _ ->
+            require(mask != null) { "Select a clip mask layer" }
+            require(mask.geometryType.contains("Polygon", true)) { "Clip mask must be a polygon layer" }
+            VectorAnalysis.clip(input, mask)
+        }
     }
 
     private fun merge() {
-        if (layers.size < 2) { message("Merge needs at least two vector layers"); return }
-        menu("Merge with", layers.map { it.name }) { try { layers.add(VectorAnalysis.merge(layers[active], layers[it])); active = layers.lastIndex; render(); refresh() } catch (e: Exception) { message(e.message ?: "Merge failed") } }
+        showVectorProcessingDialog("Merge", needsSecondInput = true, outputDefault = "Merge_Output") { input, second, _, _, _ ->
+            require(second != null) { "Select the second input layer" }
+            VectorAnalysis.merge(input, second)
+        }
     }
 
     private fun reproject() {
-        if (layers.isEmpty()) return
-        menu("Target CRS", listOf("EPSG:3857", "EPSG:4326")) { try { layers.add(VectorAnalysis.reproject(layers[active], if (it == 0) "EPSG:3857" else "EPSG:4326")); active = layers.lastIndex; render(); refresh() } catch (e: Exception) { message(e.message ?: "Reprojection failed") } }
+        showVectorProcessingDialog("Reproject", outputDefault = "Reproject_Output",
+            parameterLabel = "TARGET COORDINATE SYSTEM", parameterOptions = listOf("EPSG:3857", "EPSG:4326")) { input, _, _, _, choice ->
+            VectorAnalysis.reproject(input, if (choice == 0) "EPSG:3857" else "EPSG:4326")
+        }
     }
-
-
-
 
     private fun vectorColorExpression(layer: GisLayer, fallback: String): Expression {
         val sym = layer.symbology
@@ -2452,32 +2561,19 @@ class MainActivity : Activity() {
         }
     }
 
+
     private fun dissolveLayer() {
-        if (layers.isEmpty()) { message("Load a vector layer first"); return }
-        val layer = layers[active]
-        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
-        menu("Dissolve field", listOf("Dissolve all features") + fields) { choice ->
-            try {
-                pushUndo()
-                val field = if (choice == 0) null else fields[choice - 1]
-                layers.add(VectorAnalysis.dissolve(layer, field))
-                active = layers.lastIndex; render(); refresh()
-                status.text = "Dissolve completed • ${layers[active].features.size} output feature(s)"
-            } catch (e: Exception) { message(e.message ?: "Dissolve failed") }
+        val fields = layers.getOrNull(active)?.features?.flatMap { it.attributes.keys }?.distinct().orEmpty()
+        showVectorProcessingDialog("Dissolve", outputDefault = "Dissolve_Output",
+            parameterLabel = "DISSOLVE FIELD", parameterOptions = listOf("Dissolve all features") + fields) { input, _, _, _, choice ->
+            VectorAnalysis.dissolve(input, if (choice == 0) null else fields.getOrNull(choice - 1))
         }
     }
 
     private fun intersectLayers() {
-        if (layers.size < 2) { message("Intersect requires two vector layers"); return }
-        val input = layers[active]
-        val choices = layers.indices.filter { it != active }
-        menu("Intersect with overlay layer", choices.map { layers[it].name }) { choice ->
-            try {
-                pushUndo()
-                layers.add(VectorAnalysis.intersect(input, layers[choices[choice]]))
-                active = layers.lastIndex; render(); refresh()
-                status.text = "Intersect completed • ${layers[active].features.size} output feature(s)"
-            } catch (e: Exception) { message(e.message ?: "Intersect failed") }
+        showVectorProcessingDialog("Intersect", needsSecondInput = true, outputDefault = "Intersect_Output") { input, second, _, _, _ ->
+            require(second != null) { "Select the second input layer" }
+            VectorAnalysis.intersect(input, second)
         }
     }
 
