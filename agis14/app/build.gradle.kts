@@ -65,7 +65,8 @@ chaquopy {
             install("wheels/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl")
             install("wheels/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl")
             install("wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl")
-            install("pandas==2.1.3")
+            options("--extra-index-url", "https://chaquo.com/pypi-upstream/")
+            install("pandas==2.3.2+2.g9f78ceb16d")
             install("matplotlib==3.8.4")
         }
     }
