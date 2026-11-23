@@ -1590,6 +1590,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Apply", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                pushUndo()
                 sym.renderer = renderer.selectedItemPosition
                 sym.attributeField = if (sym.renderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
                 sym.colorRamp = ramp.selectedItemPosition
@@ -1604,6 +1605,7 @@ class MainActivity : Activity() {
                 dialog.dismiss()
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                pushUndo()
                 sym.renderer = 0; sym.attributeField = ""; sym.colorRamp = 0
                 sym.fillColor = "#70A7D8"; sym.lineColor = "#1769AA"; sym.pointColor = "#D65B48"
                 sym.outlineColor = "#233746"; sym.opacity = 0.32f; sym.lineWidth = 2.5f; sym.pointSize = 5f
