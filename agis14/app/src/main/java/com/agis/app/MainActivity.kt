@@ -83,6 +83,9 @@ class MainActivity : Activity() {
     private var pendingExportFile: File? = null
     private var pendingRasterOutput: File? = null
     private var pendingStopEditingAfterSave = false
+    private var lastSketchTapTime = 0L
+    private var lastSketchTapX = 0f
+    private var lastSketchTapY = 0f
     private val openCode = 20
     private val saveCode = 21
     private val kmlCode = 22
@@ -702,16 +705,17 @@ class MainActivity : Activity() {
             return
         }
         mode = if (type == "Point" && geometryType == "MultiPoint") "MultiPoint" else type
-        sketch.clear(); status.text = if (mode == "Point") "Tap map once to create a point" else "Tap map to add $type vertices • Edit > Finish Sketch"
+        sketch.clear()
+        lastSketchTapTime = 0L
+        status.text = if (mode == "Point") "Tap map once to create a point" else "Tap to add vertices • double-tap to finish $type (or use Finish Sketch)"
     }
 
-    private fun finishSketch() {
+    private fun finishSketch(): Boolean {
         val drawingMode = mode
         val layer = layers.getOrNull(active)
         if (layer == null) {
-            cancelSketch()
             message("No active vector layer. Create or select a layer first.")
-            return
+            return false
         }
         val vertices = sketch.toList()
         val outputType = when (drawingMode) {
@@ -727,30 +731,37 @@ class MainActivity : Activity() {
                 "Polygon" -> "A polygon needs at least three vertices"
                 else -> "No active sketch to finish"
             }
-            return
+            return false
         }
         if (outputType !in listOf("MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon")) {
             status.text = "The active layer geometry is not compatible with this sketch"
-            return
+            return false
         }
         pushUndo()
-        mode = null
         sketch.clear()
+        mode = null
+        lastSketchTapTime = 0L
         renderSketchOverlay()
         addGeometry(vertices, outputType)
-        status.text = "Feature added to ${layer.name} • sketch finished • use Save Edits to persist project changes"
+        status.text = "Feature committed to ${layer.name} • ready to save"
+        return true
     }
 
     private fun stopEditing() {
+        // A valid in-progress sketch must become a real layer feature before edit mode closes.
+        if (sketch.isNotEmpty() && !finishSketch()) {
+            status.text = "Sketch is incomplete. Add more vertices or use Cancel Sketch; editing remains active."
+            return
+        }
         mode = null
-        sketch.clear()
         pendingVertexIndex = -1
         dragHandleIndex = -1
         dragStartPoint = null
         dragOriginalGeometry = null
+        lastSketchTapTime = 0L
         renderSketchOverlay()
         render()
-        status.text = "Editing stopped • existing changes remain in memory until saved"
+        status.text = "Editing stopped • committed features are preserved"
     }
 
     private fun saveAndStopEditing() {
@@ -779,6 +790,17 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_UP -> {
                 val point = projection.fromScreenLocation(PointF(event.x, event.y))
                 coordinateReadout.text = String.format(Locale.US, "%.6f, %.6f", point.latitude, point.longitude)
+                if (drawingMode == "Line" || drawingMode == "Polygon") {
+                    val elapsed = event.eventTime - lastSketchTapTime
+                    val distance = kotlin.math.hypot((event.x - lastSketchTapX).toDouble(), (event.y - lastSketchTapY).toDouble())
+                    if (lastSketchTapTime > 0L && elapsed in 1..350 && distance <= dp(42)) {
+                        lastSketchTapTime = 0L
+                        if (finishSketch()) return true
+                    }
+                    lastSketchTapTime = event.eventTime
+                    lastSketchTapX = event.x
+                    lastSketchTapY = event.y
+                }
                 when (drawingMode) {
                     "Point" -> {
                         if (active !in layers.indices) {
@@ -894,6 +916,11 @@ class MainActivity : Activity() {
     }
 
     private fun saveProject() {
+        // Never serialize a transient sketch overlay: commit it to the vector layer first.
+        if (sketch.isNotEmpty() && !finishSketch()) {
+            status.text = "Cannot save yet: finish the current line/polygon with a double tap or Finish Sketch."
+            return
+        }
         pendingDocument = projectSnapshot()
         val uri = currentProjectUri
         if (uri != null) {
