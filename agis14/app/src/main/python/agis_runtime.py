@@ -307,23 +307,30 @@ def execute_python(code):
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            # Use a non-interactive backend and route plt.show() to the app's plot preview.
-            import matplotlib
-            matplotlib.use("Agg", force=True)
-            import matplotlib.pyplot as plt
+            # Matplotlib is optional for ordinary Python/GIS operations. Its Android
+            # binary wheel must match the bundled NumPy ABI; plotting setup failure
+            # should not prevent non-plotting Python code from running.
+            try:
+                import matplotlib
+                matplotlib.use("Agg", force=True)
+                import matplotlib.pyplot as plt
 
-            def _agis_show(*args, **kwargs):
-                global _last_plot_path
-                figure = plt.gcf()
-                if figure and figure.axes:
-                    path = _os.path.join(_tempfile.gettempdir(),
-                                         f"agis_plot_{int(_time.time() * 1000)}.png")
-                    figure.savefig(path, dpi=150, bbox_inches="tight")
-                    _last_plot_path = path
-                    plt.close(figure)
+                def _agis_show(*args, **kwargs):
+                    global _last_plot_path
+                    figure = plt.gcf()
+                    if figure and figure.axes:
+                        path = _os.path.join(_tempfile.gettempdir(),
+                                             f"agis_plot_{int(_time.time() * 1000)}.png")
+                        figure.savefig(path, dpi=150, bbox_inches="tight")
+                        _last_plot_path = path
+                        plt.close(figure)
 
-            plt.show = _agis_show
-            namespace.setdefault("plt", plt)
+                plt.show = _agis_show
+                namespace.setdefault("plt", plt)
+            except Exception as plot_error:
+                namespace.pop("plt", None)
+                output.write("Matplotlib unavailable: " + str(plot_error) + "\\n")
+
             # Make the public ArcPy-inspired API importable and available as agis/ag.
             import agis as _agis_module
             namespace["agis"] = _agis_module
