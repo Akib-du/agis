@@ -370,22 +370,28 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
             }
         }
         if (frame.showGrid) {
-            val interval = frame.gridInterval.toDouble().coerceIn(0.001, 100.0)
+            val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
             val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
+            val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
             val labelPaint = paint(frame.color).apply {
-                textSize = 10f
+                textSize = frame.gridLabelSize
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setShadowLayer(2f, 0f, 0f, Color.WHITE)
             }
+            val tick = frame.tickLength
             var longitude = ceil(minLon / interval) * interval
             var guard = 0
             while (longitude <= maxLon + interval * 1e-8 && guard++ < 500) {
                 val x = sx(longitude)
-                c.drawLine(x, top, x, top + height, gridPaint)
+                if (frame.gridLines) c.drawLine(x, top, x, top + height, gridPaint)
+                if (frame.gridTicks) {
+                    if (frame.gridTop) c.drawLine(x, top, x, top + tick, tickPaint)
+                    if (frame.gridBottom) c.drawLine(x, top + height - tick, x, top + height, tickPaint)
+                }
                 if (frame.showGridLabels) {
-                    val label = String.format(Locale.US, "%.4f°%s", kotlin.math.abs(longitude), if (longitude < 0) "W" else "E")
-                    c.drawText(label, (x + 3f).coerceAtMost(left + width - 58f), top + 12f, labelPaint)
-                    c.drawText(label, (x + 3f).coerceAtMost(left + width - 58f), top + height - 4f, labelPaint)
+                    val label = String.format(Locale.US, "%.${frame.gridPrecision}f°%s", kotlin.math.abs(longitude), if (longitude < 0) "W" else "E")
+                    if (frame.gridBottom) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + height + 18f, labelPaint)
+                    if (frame.gridTop) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top - 5f, labelPaint)
                 }
                 longitude += interval
             }
@@ -393,11 +399,15 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
             guard = 0
             while (latitude <= maxLat + interval * 1e-8 && guard++ < 500) {
                 val y = sy(latitude)
-                c.drawLine(left, y, left + width, y, gridPaint)
+                if (frame.gridLines) c.drawLine(left, y, left + width, y, gridPaint)
+                if (frame.gridTicks) {
+                    if (frame.gridLeft) c.drawLine(left, y, left + tick, y, tickPaint)
+                    if (frame.gridRight) c.drawLine(left + width - tick, y, left + width, y, tickPaint)
+                }
                 if (frame.showGridLabels) {
-                    val label = String.format(Locale.US, "%.4f°%s", kotlin.math.abs(latitude), if (latitude < 0) "S" else "N")
-                    c.drawText(label, left + 3f, (y - 3f).coerceAtLeast(top + 22f), labelPaint)
-                    c.drawText(label, left + width - 60f, (y - 3f).coerceAtLeast(top + 22f), labelPaint)
+                    val label = String.format(Locale.US, "%.${frame.gridPrecision}f°%s", kotlin.math.abs(latitude), if (latitude < 0) "S" else "N")
+                    if (frame.gridLeft) c.drawText(label, left - labelPaint.measureText(label) - 6f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
+                    if (frame.gridRight) c.drawText(label, left + width + 6f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
                 }
                 latitude += interval
             }
