@@ -178,7 +178,8 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
     const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
-    const bool reverseRamp = (jreverse == JNI_TRUE);\n    const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
+    const bool reverseRamp = (jreverse == JNI_TRUE);
+    const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
     GDALAllRegister();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
