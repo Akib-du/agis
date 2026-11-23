@@ -368,7 +368,7 @@ class MainActivity : Activity() {
                 Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
                 Triple("◉", "NDVI") { rasterToolbox() }, Triple("✣", "Combination") { rasterToolbox() },
                 Triple("▦", "Classification") { rasterToolbox() }, Triple("☼", "Enhancement") { rasterToolbox() },
-                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("⌄", "More") { rasterToolbox() }
+                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
                 Triple("＋", "Add Data") { openData() }, Triple("▰", "Add Folder") { openGdbFolder() },
@@ -913,8 +913,9 @@ class MainActivity : Activity() {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
                 row.addView(CheckBox(this).apply { isChecked = raster.visible; setOnCheckedChangeListener { _, visible -> raster.visible = visible; render() } })
                 row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(smallButton("⋮") { menu(raster.name, listOf("Zoom to raster", "Remove raster")) { action ->
-                    if (action == 0) zoomRaster(raster) else { rasters.removeAt(i); render(); refresh() }
+                row.addView(smallButton("Style") { showRasterSymbology(raster) })
+                row.addView(smallButton("⋮") { menu(raster.name, listOf("Symbology", "Zoom to raster", "Remove raster")) { action ->
+                    when (action) { 0 -> showRasterSymbology(raster); 1 -> zoomRaster(raster); 2 -> { rasters.removeAt(i); render(); refresh() } }
                 } })
                 contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
             }
@@ -1202,6 +1203,53 @@ class MainActivity : Activity() {
         menu("Target CRS", listOf("EPSG:3857", "EPSG:4326")) { try { layers.add(VectorAnalysis.reproject(layers[active], if (it == 0) "EPSG:3857" else "EPSG:4326")); active = layers.lastIndex; render(); refresh() } catch (e: Exception) { message(e.message ?: "Reprojection failed") } }
     }
 
+
+
+    private fun chooseRasterSymbology() {
+        if (rasters.isEmpty()) { message("Load a raster first"); return }
+        menu("Choose raster • Symbology", rasters.map { it.name }) { index -> showRasterSymbology(rasters[index]) }
+    }
+
+    private fun showRasterSymbology(raster: GisRasterLayer) {
+        if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) {
+            message("Original raster source is unavailable. Re-add the source raster."); return
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
+        fun heading(text: String) {
+            panel.addView(TextView(this).apply { this.text=text; textSize=12f; setTextColor(0xff9db5c8.toInt()); setTypeface(null,1); setPadding(0,dp(8),0,dp(3)) })
+        }
+        fun spinner(label:String, values:List<String>, selected:Int):Spinner {
+            heading(label)
+            return Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values); setSelection(selected.coerceIn(values.indices)) }
+                .also { panel.addView(it,LinearLayout.LayoutParams(-1,dp(44))) }
+        }
+        val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale"),raster.renderer)
+        val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
+        val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet")
+        val ramp=spinner("COLOR RAMP",ramps,raster.colorRamp)
+        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
+        panel.addView(reverse)
+        val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • \${raster.name}")
+            .setView(ScrollView(this).apply{addView(panel)}).setNegativeButton("Cancel",null)
+            .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
+                val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
+                dialog.dismiss(); status.text="Applying raster symbology…"
+                Thread {
+                    try {
+                        GdalEngine.renderRaster(raster.sourcePath,raster.pngPath,newBand,newRenderer,newRamp,newReverse)
+                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse
+                        runOnUiThread { render();refresh();status.text="\${raster.name} • \${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • \${ramps[newRamp]}" }
+                    } catch(e:Exception){runOnUiThread{message("Could not apply raster symbology:\n\${e.message}")}}
+                }.start()
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
+        }
+        dialog.show()
+    }
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
         "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
