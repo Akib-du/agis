@@ -1202,7 +1202,7 @@ class MainActivity : Activity() {
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
         "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
-        "Band statistics", "Clip raster by map-coordinate bounds", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
+        "Band statistics", "Clip raster by vector layer (extent / polygon mask)", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
     )) { choice ->
         if (rasters.isEmpty()) { message("Load a raster dataset first"); return@menu }
         menu("Choose input raster", rasters.map { it.name }) { index ->
@@ -1213,7 +1213,7 @@ class MainActivity : Activity() {
                 1 -> rasterReprojectDialog(raster)
                 2 -> rasterResampleDialog(raster)
                 3 -> Thread { val result = runCatching { PythonEngine.rasterStatistics(this, raster.sourcePath) }.getOrElse { "Statistics failed: ${it.message}" }; runOnUiThread { message(result) } }.start()
-                4 -> rasterClipDialog(raster)
+                4 -> rasterClipLayerDialog(raster)
                 5 -> menu("Output format", listOf("GeoTIFF", "PNG", "JPEG", "VRT")) { format ->
                     val drivers = listOf("GTiff", "PNG", "JPEG", "VRT")
                     val ext = listOf("tif", "png", "jpg", "vrt")[format]
@@ -1224,21 +1224,32 @@ class MainActivity : Activity() {
     }
 
 
-    private fun rasterClipDialog(raster: GisRasterLayer) {
-        val fields = listOf("Min X", "Min Y", "Max X", "Max Y").map { label ->
-            EditText(this).apply { hint = label; inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED }
+    private fun rasterClipLayerDialog(raster: GisRasterLayer) {
+        if (layers.isEmpty()) {
+            message("Load a polygon shapefile or vector layer first. Shapefile layers can be loaded through Add Data.")
+            return
         }
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(14, 5, 14, 5) }
-        fields.forEach { panel.addView(it) }
-        AlertDialog.Builder(this).setTitle("Clip raster by bounds")
-            .setMessage("Enter bounds in the input raster CRS")
-            .setView(panel).setPositiveButton("Clip") { _, _ ->
-                val bounds = runCatching { fields.map { it.text.toString().toDouble() } }.getOrNull()
-                if (bounds == null) { message("Enter all four numeric bounds"); return@setPositiveButton }
-                runRasterJob("Raster_Clip", "tif") { output ->
-                    PythonEngine.rasterClip(this, raster.sourcePath, output.absolutePath, bounds)
+        menu("Choose clip shapefile / vector layer", layers.map { it.name }) { layerIndex ->
+            val layer = layers[layerIndex]
+            if (layer.features.isEmpty()) {
+                message("The selected vector layer has no features")
+                return@menu
+            }
+            menu("Clip method • \${layer.name}", listOf(
+                "Output extent of layer (rectangular crop)",
+                "Clip by polygon shape (outside becomes NoData)"
+            )) { method ->
+                val modeName = if (method == 0) "extent" else "mask"
+                val geoJson = GeoJson.encode(layer)
+                runRasterJob(
+                    if (method == 0) "Raster_Clip_Extent" else "Raster_Clip_Mask", "tif"
+                ) { output ->
+                    PythonEngine.rasterClipByLayer(
+                        this, raster.sourcePath, output.absolutePath, geoJson, modeName
+                    )
                 }
-            }.setNegativeButton("Cancel", null).show()
+            }
+        }
     }
 
     private fun rasterToPolygonTool() {
