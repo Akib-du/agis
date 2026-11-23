@@ -78,5 +78,9 @@ data class GisRasterLayer(
     val bottomRightLon: Double, val bottomRightLat: Double,
     val bottomLeftLon: Double, val bottomLeftLat: Double,
     var visible: Boolean = true,
-    val sourcePath: String = ""
+    val sourcePath: String = "",
+    var renderer: Int = 0,
+    var band: Int = 1,
+    var colorRamp: Int = 0,
+    var reverseRamp: Boolean = false
 )
