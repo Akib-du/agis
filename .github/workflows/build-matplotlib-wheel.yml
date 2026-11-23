@@ -43,8 +43,42 @@ jobs:
           echo "ANDROID_API_LEVEL=24" >> "$GITHUB_ENV"
           echo "CIBW_TEST_SKIP=*" >> "$GITHUB_ENV"
           echo "CIBW_ENVIRONMENT_ANDROID=PIP_CONSTRAINT=$RUNNER_TEMP/numpy-constraints.txt PIP_EXTRA_INDEX_URL=https://chaquo.com/pypi-upstream/ PIP_PREFER_BINARY=1 PIP_ONLY_BINARY=:all:" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install --upgrade pip cibuildwheel
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install --upgrade pip "cibuildwheel==4.3.5"
           "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install "numpy==2.3.2"
+
+      - name: Patch cibuildwheel Android Python linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mpl-venv/bin/python" - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          import cibuildwheel.platforms.android as android
+
+          installed = version("cibuildwheel")
+          if installed != "4.3.5":
+              raise SystemExit(f"Unexpected cibuildwheel version: {installed}")
+
+          path = Path(android.__file__)
+          source = path.read_text()
+          anchor = '    android_env["PKG_CONFIG_RELOCATE_PATHS"] = "1"\\n'
+          if source.count(anchor) != 1:
+              raise SystemExit("Could not locate cibuildwheel Android environment hook")
+
+          addition = """    # Android extension modules must explicitly link against libpython.
+              python_lib = f"libpython{config.version}.so"
+              python_lib_path = python_dir / "prefix" / "lib" / python_lib
+              if not python_lib_path.is_file():
+                  raise RuntimeError(f"Missing target Python library: {python_lib_path}")
+              if "LDFLAGS" not in android_env:
+                  raise RuntimeError("Android environment did not define LDFLAGS")
+              android_env["LDFLAGS"] += f" -lpython{config.version}"
+          """
+          source = source.replace(anchor, anchor + addition, 1)
+          path.write_text(source)
+          print(f"Patched {path}")
+          print("Verified cibuildwheel will add -lpython<target-version> after Android flags")
+          PY
 
       - name: Fetch Matplotlib 3.11.1 source
         shell: bash
