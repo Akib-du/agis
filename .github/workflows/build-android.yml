@@ -7,7 +7,7 @@ on:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
   push:
-    branches: [main, master]
+    branches: [main, master, feat/arcgis-pro-ribbon-workspace]
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
