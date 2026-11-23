@@ -1253,6 +1253,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(panel) }
         AlertDialog.Builder(this).setTitle("Edit feature ${featureIndex + 1}").setView(scroll)
             .setPositiveButton("Save changes") { _, _ ->
+                pushUndo()
                 attributeInputs.forEach { (key, input) -> feature.attributes[key] = input.text.toString() }
                 val updated = rebuildGeometry(feature.geometry, coordInput.text.toString())
                 if (updated != null) feature.geometry = updated
@@ -1291,6 +1292,7 @@ class MainActivity : Activity() {
         if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) {
             message("Select a feature on the map or from the attribute table first"); return
         }
+        pushUndo()
         layers[selectedLayer].features.removeAt(selectedFeature); active = selectedLayer
         selectedFeature = -1; render(); refresh(); status.text = "Selected feature deleted"
     }
@@ -1298,6 +1300,7 @@ class MainActivity : Activity() {
     private fun deleteFeature() {
         if (layers.isEmpty() || layers[active].features.isEmpty()) { message("No feature to delete"); return }
         menu("Delete feature from ${layers[active].name}", layers[active].features.mapIndexed { i, f -> "${i + 1}: ${f.geometry.geometryType} ${f.attributes}" }) {
+            pushUndo()
             layers[active].features.removeAt(it); selectedFeature = -1; render(); refresh()
         }
     }
