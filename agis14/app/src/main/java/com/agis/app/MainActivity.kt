@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.PointF
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -17,6 +18,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.*
 import androidx.core.app.ActivityCompat
@@ -66,6 +68,10 @@ class MainActivity : Activity() {
     private var selectedFeature = -1
     private var pendingSketchType: String? = null
     private var pendingVertexIndex = -1
+    private var dragHandleIndex = -1
+    private var dragStartPoint: LatLng? = null
+    private var dragOriginalGeometry: Geometry? = null
+    private var dragStartRadius = 1.0
     private var pendingExportFile: File? = null
     private var pendingRasterOutput: File? = null
     private val openCode = 20
@@ -191,6 +197,7 @@ class MainActivity : Activity() {
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
+                mapView.setOnTouchListener { _, event -> handleMapEditTouch(event) }
                 m.addOnMapClickListener { p ->
                     coordinateReadout.text = String.format(Locale.US, "%.5f, %.5f", p.latitude, p.longitude)
                     when (mode) {
@@ -237,7 +244,7 @@ class MainActivity : Activity() {
             "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
             "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
             "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("MoveFeature", "Tap destination to move selected feature") }, "Move vertex" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Resize / scale" to { scaleSelectedFeature() }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("DragFeature", "Drag the selected feature on the map to move it") }, "Edit vertices" to { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }, "Move vertex (tap)" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Resize / scale" to { scaleSelectedFeature() }, "Resize by dragging" to { beginMapEdit("DragResize", "Drag the selected feature inward or outward to resize it") }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
             "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject vector" to { reproject() })
             "Raster" -> listOf("Raster toolbox" to { rasterToolbox() })
             "Convert" -> listOf("Conversion toolbox" to { conversionToolbox() })
@@ -712,6 +719,32 @@ class MainActivity : Activity() {
             style.addLayer(LineLayer(lineId, sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
             style.addLayer(CircleLayer(pointId, sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
         }
+        runCatching { style.removeLayer("agis_selected_line"); style.removeLayer("agis_selected_fill"); style.removeSource("agis_selected_source") }
+        runCatching { style.removeLayer("agis_vertex_handles"); style.removeSource("agis_vertex_handles_source") }
+        if (selectedLayer in layers.indices && selectedFeature in layers[selectedLayer].features.indices) {
+            val feature = layers[selectedLayer].features[selectedFeature]
+            val selectedJson = GeoJson.encode(GisLayer(name = "selected", geometryType = feature.geometry.geometryType,
+                features = mutableListOf(feature.copy(geometry = feature.geometry.copy()))))
+            style.addSource(GeoJsonSource("agis_selected_source", FeatureCollection.fromJson(selectedJson)))
+            style.addLayer(FillLayer("agis_selected_fill", "agis_selected_source").withProperties(
+                PropertyFactory.fillColor("#F39C35"), PropertyFactory.fillOpacity(0.2f)))
+            style.addLayer(LineLayer("agis_selected_line", "agis_selected_source").withProperties(
+                PropertyFactory.lineColor("#E34B35"), PropertyFactory.lineWidth(4f)))
+            if (mode == "DragVertex") {
+                val handles = org.json.JSONArray()
+                feature.geometry.coordinates.forEachIndexed { index, coordinate ->
+                    val geometry = org.json.JSONObject().put("type", "Point")
+                        .put("coordinates", org.json.JSONArray().put(coordinate.x).put(coordinate.y))
+                    handles.put(org.json.JSONObject().put("type", "Feature").put("id", index)
+                        .put("geometry", geometry).put("properties", org.json.JSONObject().put("vertex", index + 1)))
+                }
+                val collection = org.json.JSONObject().put("type", "FeatureCollection").put("features", handles).toString()
+                style.addSource(GeoJsonSource("agis_vertex_handles_source", collection))
+                style.addLayer(CircleLayer("agis_vertex_handles", "agis_vertex_handles_source").withProperties(
+                    PropertyFactory.circleColor("#FFD43B"), PropertyFactory.circleStrokeColor("#24352C"),
+                    PropertyFactory.circleStrokeWidth(2f), PropertyFactory.circleRadius(7f)))
+            }
+        }
     }
 
     private fun refresh() {
@@ -1179,6 +1212,88 @@ class MainActivity : Activity() {
         mode = editMode
         pendingVertexIndex = -1
         status.text = instruction
+    }
+
+
+    private fun handleMapEditTouch(event: MotionEvent): Boolean {
+        if (mode !in listOf("DragFeature", "DragVertex", "DragResize")) return false
+        if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) return false
+        val projection = map?.projection ?: return false
+        val feature = layers[selectedLayer].features[selectedFeature]
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val original = feature.geometry.copy()
+                val start = projection.fromScreenLocation(PointF(event.x, event.y))
+                if (mode == "DragVertex") {
+                    val nearest = original.coordinates.mapIndexed { index, coordinate ->
+                        val screen = projection.toScreenLocation(LatLng(coordinate.y, coordinate.x))
+                        Triple(index, kotlin.math.hypot((screen.x - event.x).toDouble(), (screen.y - event.y).toDouble()))
+                    }.minByOrNull { it.second }
+                    if (nearest == null || nearest.second > 34.0) return false
+                    dragHandleIndex = nearest.first
+                } else {
+                    val hit = GeometryFactory().createPoint(Coordinate(start.longitude, start.latitude))
+                    val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
+                    if (original.distance(hit) > tolerance) return false
+                }
+                dragStartPoint = start
+                dragOriginalGeometry = original
+                if (mode == "DragResize") {
+                    val center = original.centroid.coordinate
+                    val screen = projection.toScreenLocation(LatLng(center.y, center.x))
+                    dragStartRadius = kotlin.math.hypot((event.x - screen.x).toDouble(), (event.y - screen.y).toDouble()).coerceAtLeast(1.0)
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val start = dragStartPoint ?: return true
+                val original = dragOriginalGeometry ?: return true
+                val current = projection.fromScreenLocation(PointF(event.x, event.y))
+                val updated = original.copy()
+                when (mode) {
+                    "DragVertex" -> {
+                        var index = 0
+                        val target = dragHandleIndex
+                        val last = updated.coordinates.lastIndex
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
+                            if (index == target || (target == 0 && index == last)) {
+                                coordinate.x = current.longitude
+                                coordinate.y = current.latitude
+                            }
+                            index++
+                        })
+                    }
+                    "DragFeature" -> {
+                        val dx = current.longitude - start.longitude
+                        val dy = current.latitude - start.latitude
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { c -> c.x += dx; c.y += dy })
+                    }
+                    "DragResize" -> {
+                        val center = original.centroid.coordinate
+                        val screen = projection.toScreenLocation(LatLng(center.y, center.x))
+                        val radius = kotlin.math.hypot((event.x - screen.x).toDouble(), (event.y - screen.y).toDouble())
+                        val factor = (radius / dragStartRadius).coerceIn(0.01, 100.0)
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { c ->
+                            c.x = center.x + (c.x - center.x) * factor
+                            c.y = center.y + (c.y - center.y) * factor
+                        })
+                    }
+                }
+                updated.geometryChanged()
+                feature.geometry = updated
+                render()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragStartPoint = null
+                dragOriginalGeometry = null
+                dragHandleIndex = -1
+                render()
+                status.text = "Map geometry edited in memory. Export the layer to save the changes."
+                return true
+            }
+        }
+        return false
     }
 
     private fun moveSelectedFeatureTo(destination: LatLng) {
