@@ -437,7 +437,8 @@ class MainActivity : Activity() {
                     Triple("⬠", "Polygon") { beginSketch("Polygon") },
                     Triple("✓", "Finish Sketch") { finishSketch() },
                     Triple("↶", "Undo Vertex") { if (sketch.isNotEmpty()) { sketch.removeAt(sketch.lastIndex); renderSketchOverlay(); status.text = "Last sketch vertex removed" } },
-                    Triple("✕", "Cancel Sketch") { sketch.clear(); mode = null; renderSketchOverlay(); status.text = "Sketch cancelled" }
+                    Triple("✕", "Cancel Sketch") { cancelSketch() },
+                    Triple("▣", "Save Project") { saveProject() }
                 )
                 "Modify" -> listOf(
                     Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
@@ -448,12 +449,15 @@ class MainActivity : Activity() {
                     Triple("－", "Delete Vertex") { mode = "DeleteVertex"; status.text = "Tap a vertex to delete it" },
                     Triple("✕", "Delete Feature") { deleteSelectedFeature() },
                     Triple("⋈", "Merge") { merge() },
-                    Triple("⌄", "Vertex Edit") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }
+                    Triple("⌄", "Vertex Edit") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") },
+                    Triple("▣", "Save Edits") { saveProject() },
+                    Triple("⇧", "Export Layer") { exportFeatures() }
                 )
                 else -> listOf(
                     Triple("▦", "Attribute Table") { showTable() },
                     Triple("✎", "Edit Attributes") { editSelectedFeature() },
                     Triple("⇧", "Export Features") { exportFeatures() },
+                    Triple("▣", "Save Edits") { saveProject() },
                     Triple("＋", "Add Field") { addField() }
                 )
             }
@@ -695,15 +699,46 @@ class MainActivity : Activity() {
     }
 
     private fun finishSketch() {
-        val layerType = layers.getOrNull(active)?.geometryType
-        if (sketch.isNotEmpty() && mode != null) pushUndo()
-        when (mode) {
-            "MultiPoint" -> if (sketch.isNotEmpty()) addGeometry(sketch.toList(), "MultiPoint") else { status.text = "Add at least one point"; return }
-            "Line" -> if (sketch.size >= 2) addGeometry(sketch.toList(), layerType ?: "LineString") else { status.text = "A line needs at least two vertices"; return }
-            "Polygon" -> if (sketch.size >= 3) addGeometry(sketch.toList(), layerType ?: "Polygon") else { status.text = "A polygon needs at least three vertices"; return }
-            else -> { status.text = "No active line/polygon sketch"; return }
+        val drawingMode = mode
+        val layer = layers.getOrNull(active)
+        if (layer == null) {
+            cancelSketch()
+            message("No active vector layer. Create or select a layer first.")
+            return
         }
-        sketch.clear(); mode = null; renderSketchOverlay(); status.text = "Feature saved to ${layers[active].name}"
+        val vertices = sketch.toList()
+        val outputType = when (drawingMode) {
+            "MultiPoint" -> if (vertices.isNotEmpty()) "MultiPoint" else null
+            "Line" -> if (vertices.size >= 2) layer.geometryType else null
+            "Polygon" -> if (vertices.size >= 3) layer.geometryType else null
+            else -> null
+        }
+        if (outputType == null) {
+            status.text = when (drawingMode) {
+                "MultiPoint" -> "Add at least one point before finishing"
+                "Line" -> "A line needs at least two vertices"
+                "Polygon" -> "A polygon needs at least three vertices"
+                else -> "No active sketch to finish"
+            }
+            return
+        }
+        if (outputType !in listOf("MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon")) {
+            status.text = "The active layer geometry is not compatible with this sketch"
+            return
+        }
+        pushUndo()
+        mode = null
+        sketch.clear()
+        renderSketchOverlay()
+        addGeometry(vertices, outputType)
+        status.text = "Feature saved to ${layer.name} • editing mode off • use Save Edits to persist the project"
+    }
+
+    private fun cancelSketch() {
+        sketch.clear()
+        mode = null
+        renderSketchOverlay()
+        status.text = "Sketch cancelled • editing mode off"
     }
 
 
@@ -1309,16 +1344,35 @@ class MainActivity : Activity() {
         if (layers.isNotEmpty()) {
             contents.addView(TextView(this).apply { text = "VECTOR DATA"; textSize = 10f; setTextColor(0xff78847d.toInt()); setPadding(4, 7, 4, 2); setTypeface(null, 1) })
             layers.forEachIndexed { i, layer ->
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
-                row.addView(CheckBox(this).apply { isChecked = layer.visible; setOnCheckedChangeListener { _, visible -> layer.visible = visible; render() } })
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(1, 0, 1, 0)
+                    minimumHeight = dp(30)
+                }
+                row.addView(CheckBox(this).apply {
+                    isChecked = layer.visible
+                    minimumHeight = dp(28)
+                    setPadding(0, 0, 0, 0)
+                    setOnCheckedChangeListener { _, visible -> layer.visible = visible; render() }
+                })
                 row.addView(TextView(this).apply {
-                    text = "■  ${layer.name}\n    ${layer.features.size} features · ${layer.geometryType}"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3)
+                    text = "■  ${layer.name}  ·  ${layer.features.size}  ·  ${layer.geometryType}"
+                    textSize = 11f
+                    setTypeface(null, 1)
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                    setPadding(3, 0, 3, 0)
                     setOnClickListener { active = i; selectedLayer = i; showTable() }
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+                }, LinearLayout.LayoutParams(0, dp(30), 1f))
                 row.addView(smallButton("Style") { active = i; showVectorSymbology(layer) })
                 row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
                 row.addView(smallButton("⋮") { active = i; layerMenu() })
-                contents.addView(row)
+                contents.addView(row, LinearLayout.LayoutParams(-1, dp(31)).apply {
+                    setMargins(0, 0, 0, dp(1))
+                })
             }
         }
     }
@@ -2536,6 +2590,7 @@ class MainActivity : Activity() {
                     val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
                     if (original.distance(hit) > tolerance) return false
                 }
+                pushUndo()
                 dragStartPoint = start
                 dragOriginalGeometry = original
                 if (mode == "DragResize") {
@@ -2617,6 +2672,7 @@ class MainActivity : Activity() {
         }
         val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
         if (minDistance > tolerance) { status.text = "Tap closer to a line segment or polygon boundary"; mode = null; return }
+        pushUndo()
         coordinates.add(segment + 1, query)
         val factory = GeometryFactory()
         val ring = if (polygon != null) {
@@ -2651,6 +2707,7 @@ class MainActivity : Activity() {
             return
         }
         val actual = if (closed && index == coordinates.lastIndex) 0 else index
+        pushUndo()
         coordinates.removeAt(actual)
         if (closed) coordinates[coordinates.lastIndex] = coordinates.first()
         val factory = GeometryFactory()
@@ -2667,6 +2724,7 @@ class MainActivity : Activity() {
     private fun moveSelectedFeatureTo(destination: LatLng) {
         if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) { mode = null; message("Select a feature first"); return }
         val geometry = layers[selectedLayer].features[selectedFeature].geometry
+        pushUndo()
         val center = geometry.centroid.coordinate
         val dx = destination.longitude - center.x
         val dy = destination.latitude - center.y
@@ -2688,6 +2746,7 @@ class MainActivity : Activity() {
             status.text = "Vertex ${nearest + 1} selected • tap its new location"
             return
         }
+        pushUndo()
         val target = geometry.coordinates[pendingVertexIndex].copy()
         geometry.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
             if (coordinate.equals2D(target)) { coordinate.x = point.longitude; coordinate.y = point.latitude }
@@ -2705,6 +2764,7 @@ class MainActivity : Activity() {
                 val scale = runCatching { factor.text.toString().toDouble() }.getOrNull()
                 if (scale == null || scale <= 0.0 || scale > 100.0) { message("Enter a scale factor greater than 0 and at most 100"); return@setPositiveButton }
                 val geometry = layers[selectedLayer].features[selectedFeature].geometry
+                pushUndo()
                 val center = geometry.centroid.coordinate
                 geometry.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
                     coordinate.x = center.x + (coordinate.x - center.x) * scale
