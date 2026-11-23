@@ -1,6 +1,11 @@
 name: Build aGIS Android APK
 
 on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "agis14/**"
+      - ".github/workflows/build-android.yml"
   push:
     branches: [main, master]
     paths:
