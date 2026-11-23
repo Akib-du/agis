@@ -226,6 +226,10 @@ object PythonIntelliSense {
                 val cursor = editor.selectionStart
                 if (cursor <= 0 || cursor > (s?.length ?: 0)) return
                 val before = s?.subSequence(0, cursor).toString()
+                if (before.endsWith("=")) {
+                    editor.post { if (editor.hasFocus()) onLayerShortcut() }
+                    return
+                }
                 val justTypedDot = before.endsWith(".")
                 val token = Regex("[A-Za-z_][A-Za-z0-9_]*$").find(before)?.value.orEmpty()
                 if (justTypedDot || token.length >= 2) editor.post { showCompletions() }
