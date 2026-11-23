@@ -105,7 +105,15 @@ class MainActivity : Activity() {
                 setTypeface(null, if (tab == selectedRibbon) 1 else 0)
                 setTextColor(if (tab == selectedRibbon) 0xff176b4b.toInt() else 0xff43534a.toInt())
                 setPadding(13, 10, 13, 10)
-                setOnClickListener { showRibbon(tab) }
+                setOnClickListener {
+                    showRibbon(tab)
+                    for (index in 0 until ribbonTabs.childCount) {
+                        val item = ribbonTabs.getChildAt(index) as TextView
+                        val selected = item.text.toString() == tab
+                        item.setTypeface(null, if (selected) 1 else 0)
+                        item.setTextColor(if (selected) 0xff176b4b.toInt() else 0xff43534a.toInt())
+                    }
+                }
             }, LinearLayout.LayoutParams(0, 42, 1f))
         }
         root.addView(ribbonTabs)
