@@ -701,9 +701,8 @@ class MainActivity : Activity() {
     private fun syncLayerOrder() {
         val valid = (rasters.map { layerToken(it) } + layers.map { layerToken(it) }).toSet()
         layerOrder.removeAll { it !in valid }
-        (rasters.map { layerToken(it) } + layers.map { layerToken(it) }).forEach { token ->
-            if (token !in layerOrder) layerOrder.add(token)
-        }
+        val newlyAdded = (rasters.map { layerToken(it) } + layers.map { layerToken(it) }).filter { it !in layerOrder }
+        newlyAdded.forEach { token -> layerOrder.add(0, token) }
     }
 
     private fun moveLayerToken(source: String, target: String, insertAfter: Boolean) {
