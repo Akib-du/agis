@@ -82,6 +82,7 @@ class MainActivity : Activity() {
     private var dragStartRadius = 1.0
     private var pendingExportFile: File? = null
     private var pendingRasterOutput: File? = null
+    private var pendingStopEditingAfterSave = false
     private val openCode = 20
     private val saveCode = 21
     private val kmlCode = 22
@@ -438,7 +439,9 @@ class MainActivity : Activity() {
                     Triple("✓", "Finish Sketch") { finishSketch() },
                     Triple("↶", "Undo Vertex") { if (sketch.isNotEmpty()) { sketch.removeAt(sketch.lastIndex); renderSketchOverlay(); status.text = "Last sketch vertex removed" } },
                     Triple("✕", "Cancel Sketch") { cancelSketch() },
-                    Triple("▣", "Save Project") { saveProject() }
+                    Triple("▣", "Save Edits") { saveProject() },
+                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
+                    Triple("■", "Stop Editing") { stopEditing() }
                 )
                 "Modify" -> listOf(
                     Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
@@ -451,6 +454,8 @@ class MainActivity : Activity() {
                     Triple("⋈", "Merge") { merge() },
                     Triple("⌄", "Vertex Edit") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") },
                     Triple("▣", "Save Edits") { saveProject() },
+                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
+                    Triple("■", "Stop Editing") { stopEditing() },
                     Triple("⇧", "Export Layer") { exportFeatures() }
                 )
                 else -> listOf(
@@ -458,6 +463,8 @@ class MainActivity : Activity() {
                     Triple("✎", "Edit Attributes") { editSelectedFeature() },
                     Triple("⇧", "Export Features") { exportFeatures() },
                     Triple("▣", "Save Edits") { saveProject() },
+                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
+                    Triple("■", "Stop Editing") { stopEditing() },
                     Triple("＋", "Add Field") { addField() }
                 )
             }
@@ -731,7 +738,28 @@ class MainActivity : Activity() {
         sketch.clear()
         renderSketchOverlay()
         addGeometry(vertices, outputType)
-        status.text = "Feature saved to ${layer.name} • editing mode off • use Save Edits to persist the project"
+        status.text = "Feature added to ${layer.name} • sketch finished • use Save Edits to persist project changes"
+    }
+
+    private fun stopEditing() {
+        mode = null
+        sketch.clear()
+        pendingVertexIndex = -1
+        dragHandleIndex = -1
+        dragStartPoint = null
+        dragOriginalGeometry = null
+        renderSketchOverlay()
+        render()
+        status.text = "Editing stopped • existing changes remain in memory until saved"
+    }
+
+    private fun saveAndStopEditing() {
+        if (layers.isEmpty()) {
+            message("There are no vector edits to save")
+            return
+        }
+        pendingStopEditingAfterSave = true
+        saveProject()
     }
 
     private fun cancelSketch() {
@@ -871,8 +899,13 @@ class MainActivity : Activity() {
         if (uri != null) {
             try {
                 contentResolver.openOutputStream(uri, "wt")!!.use { it.write(pendingDocument!!.toByteArray()) }
-                status.text = "Project saved"
+                status.text = "Edits saved to project • ${displayName(uri)}"
+                if (pendingStopEditingAfterSave) {
+                    pendingStopEditingAfterSave = false
+                    stopEditing()
+                }
             } catch (e: Exception) {
+                pendingStopEditingAfterSave = false
                 message("Could not save project. Use Save As to choose another location.\\n\\n${e.message}")
             }
         } else saveProjectAs()
@@ -895,35 +928,44 @@ class MainActivity : Activity() {
 
     private fun exportFeatures() {
         if (layers.isEmpty()) { message("Create or load a vector layer first"); return }
+        if (layers[active].features.isEmpty()) { message("The active layer has no features to export"); return }
+        menu("Export ${layers[active].name}", listOf("Shapefile (.zip)", "File Geodatabase (.gdb as ZIP)", "GeoJSON")) { choice ->
+            when (choice) {
+                0 -> exportVectorAs("Shapefile")
+                1 -> exportVectorAs("FileGDB")
+                2 -> saveGeoJson()
+            }
+        }
+    }
+
+    private fun exportVectorAs(format: String) {
+        if (layers.isEmpty()) { message("Create or load a vector layer first"); return }
         val layer = layers[active]
         if (layer.features.isEmpty()) { message("The active layer has no features to export"); return }
-        menu("Export ${layer.name}", listOf("Shapefile (.zip)", "File Geodatabase (.gdb as ZIP)", "GeoJSON")) { choice ->
-            if (choice == 2) { saveGeoJson(); return@menu }
-            status.text = "Preparing vector export…"
-            Thread {
-                try {
-                    val outDir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
-                    val resultPath = PythonEngine.exportVector(this, GeoJson.encode(layer), layer.name,
-                        outDir.absolutePath, if (choice == 0) "Shapefile" else "FileGDB")
-                    val result = File(resultPath)
-                    if (!result.exists() || result.length() == 0L) error("Vector export produced no output file")
-                    runOnUiThread {
-                        pendingExportFile = result
-                        val title = if (choice == 0) "${layer.name}_shapefile.zip" else "${layer.name}_FileGDB.zip"
-                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
-                            putExtra(Intent.EXTRA_TITLE, title)
-                        }, exportCode)
-                        status.text = "Export ready • choose a folder to save ${result.name}"
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        status.text = "Vector export failed"
-                        message("Could not export ${layer.name}.\\n\\n${e.message}")
-                    }
+        status.text = "Preparing $format export…"
+        showToolProgress("Exporting ${layer.name}")
+        Thread {
+            val result = runCatching {
+                val outDir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
+                val path = PythonEngine.exportVector(this, GeoJson.encode(layer), layer.name, outDir.absolutePath, format)
+                File(path).also { check(it.exists() && it.length() > 0L) { "$format export produced no output file" } }
+            }
+            runOnUiThread {
+                result.onSuccess { file ->
+                    pendingExportFile = file
+                    val suffix = if (format == "Shapefile") "_shapefile.zip" else "_FileGDB.zip"
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+                        putExtra(Intent.EXTRA_TITLE, layer.name + suffix)
+                    }, exportCode)
+                    status.text = "$format export ready • choose where to save"
+                }.onFailure {
+                    hideToolProgress()
+                    status.text = "$format export failed"
+                    message("Could not export ${layer.name}.\\n\\n${it.message}")
                 }
-            }.start()
-        }
+            }
+        }.start()
     }
 
     private fun saveKml() {
@@ -948,14 +990,24 @@ class MainActivity : Activity() {
     @Deprecated("Legacy document picker callback is retained for broad Android compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            if (requestCode == projectSaveCode && pendingStopEditingAfterSave) {
+                pendingStopEditingAfterSave = false
+                status.text = "Save cancelled • editing remains active"
+            }
+            return
+        }
         val uri = data.data ?: return
         try {
             when (requestCode) {
                 projectSaveCode -> {
                     contentResolver.openOutputStream(uri, "wt")!!.use { it.write((pendingDocument ?: "{}").toByteArray()) }
                     currentProjectUri = uri
-                    status.text = "Project saved • ${displayName(uri)}"
+                    status.text = "Edits saved to project • ${displayName(uri)}"
+                    if (pendingStopEditingAfterSave) {
+                        pendingStopEditingAfterSave = false
+                        stopEditing()
+                    }
                 }
                 projectOpenCode -> {
                     val loaded = contentResolver.openInputStream(uri)!!.bufferedReader().use { GisProject.decode(it.readText()) }
@@ -1365,10 +1417,8 @@ class MainActivity : Activity() {
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     includeFontPadding = false
                     setPadding(3, 0, 3, 0)
-                    setOnClickListener { active = i; selectedLayer = i; showTable() }
+                    setOnClickListener { active = i; selectedLayer = i; status.text = "Active layer: ${layer.name}" }
                 }, LinearLayout.LayoutParams(0, dp(30), 1f))
-                row.addView(smallButton("Style") { active = i; showVectorSymbology(layer) })
-                row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
                 row.addView(smallButton("⋮") { active = i; layerMenu() })
                 contents.addView(row, LinearLayout.LayoutParams(-1, dp(31)).apply {
                     setMargins(0, 0, 0, dp(1))
@@ -1426,14 +1476,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Rename", "Export GeoJSON", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
         when (it) {
             0 -> showVectorSymbology(layers[active])
             1 -> showTable()
             2 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
-            3 -> saveGeoJson(); 4 -> zoomLayer()
-            5 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            6 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            3 -> saveGeoJson()
+            4 -> exportVectorAs("Shapefile")
+            5 -> zoomLayer()
+            6 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
+            7 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
     }
 
