@@ -32,6 +32,13 @@ object PythonEngine {
         "Rasterio metadata failed: " + e.javaClass.simpleName + ": " + e.message
     }
 
+    fun rasterStatistics(context: Context, path: String): String = try {
+        start(context)
+        Python.getInstance().getModule("agis_runtime").callAttr("raster_statistics", path).toString()
+    } catch (e: Exception) {
+        "Raster statistics failed: " + e.javaClass.simpleName + ": " + e.message
+    }
+
     fun runRasterTool(context: Context, action: String, inputPath: String, outputPath: String,
                       options: String = ""): String = try {
         start(context)
@@ -49,6 +56,7 @@ object PythonEngine {
                 require(p.size == 2) { "Enter output width,height" }
                 module.callAttr("raster_resample", inputPath, outputPath, p[0], p[1]).toString()
             }
+            "slope", "aspect", "hillshade" -> module.callAttr("raster_terrain", inputPath, outputPath, action).toString()
             "raster-convert" -> module.callAttr("raster_convert", inputPath, outputPath).toString()
             "raster-to-polygon" -> module.callAttr("raster_to_polygon", inputPath, outputPath).toString()
             "vector-convert" -> module.callAttr("vector_convert", inputPath, outputPath).toString()
