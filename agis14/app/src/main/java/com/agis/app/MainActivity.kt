@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private val rasters = mutableListOf<GisRasterLayer>()
     private var active = 0
     private lateinit var contents: LinearLayout
+    private lateinit var ribbonPanel: LinearLayout
     private lateinit var status: TextView
     private lateinit var coordinateReadout: TextView
     private var mode: String? = null
@@ -91,6 +92,16 @@ class MainActivity : Activity() {
         header.addView(headerButton("+ Open data") { openData() })
         header.addView(headerButton("+ GDB folder") { openGdbFolder() })
         root.addView(header)
+        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
+        val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
+        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Layout").forEach { tab ->
+            tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
+        }
+        tabStrip.addView(tabs); ribbon.addView(tabStrip)
+        ribbonPanel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(5, 3, 5, 3) }
+        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(ribbonPanel) }, LinearLayout.LayoutParams(-1, 54))
+        root.addView(ribbon)
 
         val work = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE) }
         val sidebar = LinearLayout(this).apply {
@@ -165,21 +176,8 @@ class MainActivity : Activity() {
             textSize = 10f; setTextColor(0xff56615b.toInt()); setPadding(9, 4, 9, 4); setBackgroundColor(Color.WHITE)
         }
         root.addView(status)
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(Color.WHITE) }
-        listOf("Map", "Layers", "Tools", "Layout", "Edit").forEach { tab ->
-            footer.addView(TextView(this).apply {
-                text = tab; textSize = 12f; gravity = Gravity.CENTER
-                setTextColor(if (tab == "Layers") 0xff176b4b.toInt() else 0xff4f5853.toInt())
-                setPadding(4, 11, 4, 11)
-                setOnClickListener {
-                    when (tab) {
-                        "Map" -> mapMenu(); "Layers" -> showContents(); "Tools" -> analysisMenu()
-                        "Layout" -> showLayout(); "Edit" -> editMenu()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, 43, 1f))
-        }
-        root.addView(footer)
+        showRibbonTab("Map")
+
         setContentView(root)
 
         mapView.onCreate(savedInstanceState)
@@ -196,7 +194,7 @@ class MainActivity : Activity() {
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
-                        else -> identify(p)
+                        else -> { /* Plain map tap only updates coordinates; Identify is an explicit tool. */ }
                     }
                     true
                 }
@@ -212,9 +210,10 @@ class MainActivity : Activity() {
     }
 
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 9.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
-        setPadding(7, 6, 7, 6); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 34).apply { setMargins(2, 2, 2, 2) }
+        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff244b38.toInt())
+        minWidth = 76; minHeight = 42; setPadding(10, 7, 10, 7)
+        setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2, 44).apply { setMargins(3, 2, 3, 2) }
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
@@ -223,6 +222,21 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(36, height).apply { setMargins(1, 1, 1, 1) }
     }
 
+    private fun showRibbonTab(tab: String) {
+        if (!::ribbonPanel.isInitialized) return
+        ribbonPanel.removeAllViews()
+        val tools: List<Pair<String, () -> Unit>> = when (tab) {
+            "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
+            "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
+            "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
+            "Edit" -> listOf("Create feature class" to { createLayer() }, "Add field" to { addField() }, "Edit selected" to { editSelectedFeature() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject" to { reproject() })
+            "Layout" -> listOf("Open layout" to { showLayout() })
+            else -> emptyList()
+        }
+        tools.forEach { (label, action) -> ribbonPanel.addView(smallButton(label, action)) }
+        status.text = "$tab tools"
+    }
     private fun menu(title: String, items: List<String>, action: (Int) -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setItems(items.toTypedArray()) { _, index -> action(index) }.show()
     }
