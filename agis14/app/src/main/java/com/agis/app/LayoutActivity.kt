@@ -34,7 +34,7 @@ class LayoutActivity : Activity() {
         listOf("Map Frame", "Legend", "North Arrow", "Scale Bar", "Text", "Symbol", "Table").forEach { type ->
             tools.addView(toolButton("+ " + type) { addItem(type) })
         }
-        tools.addView(toolButton("Coordinate Labels") { enableCoordinateLabels() })
+        tools.addView(toolButton("Grid Properties") { configureGrid() })
         tools.addView(toolButton("Edit") { editSelected() })
         tools.addView(toolButton("Delete") { deleteSelected() })
         scroller.addView(tools)
@@ -84,6 +84,44 @@ class LayoutActivity : Activity() {
     }
 
     private fun updateSelectionLabel() { /* selection is shown on the canvas and properties dialog */ }
+
+    private fun configureGrid() {
+        var frame = items.firstOrNull { it.type == "Map Frame" }
+        if (frame == null) { addItem("Map Frame", false); frame = items.lastOrNull { it.type == "Map Frame" } }
+        val target = frame ?: return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 8, 18, 4) }
+        fun check(label: String, value: Boolean) = CheckBox(this).apply { text = label; isChecked = value }.also { panel.addView(it) }
+        fun field(label: String, value: String): EditText {
+            panel.addView(TextView(this).apply { text = label; textSize = 12f })
+            return EditText(this).apply { setSingleLine(true); setText(value) }.also { panel.addView(it) }
+        }
+        val enabled = check("Enable geographic graticule", target.showGrid)
+        val lines = check("Show grid lines", target.gridLines)
+        val labels = check("Show coordinate labels", target.showGridLabels)
+        val ticks = check("Show tick marks", target.gridTicks)
+        panel.addView(TextView(this).apply { text = "Grid edges"; textSize = 14f })
+        val top = check("Top edge", target.gridTop)
+        val bottom = check("Bottom edge", target.gridBottom)
+        val left = check("Left edge", target.gridLeft)
+        val right = check("Right edge", target.gridRight)
+        val interval = field("Grid interval (decimal degrees)", target.gridInterval.toString())
+        val tickLength = field("Tick length", target.tickLength.toString())
+        val precision = field("Coordinate decimal places (0–6)", target.gridPrecision.toString())
+        val labelSize = field("Coordinate label font size", target.gridLabelSize.toString())
+        AlertDialog.Builder(this).setTitle("Map Grid Properties • Graticule")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setPositiveButton("Apply") { _, _ ->
+                target.showGrid = enabled.isChecked; target.gridLines = lines.isChecked
+                target.showGridLabels = labels.isChecked; target.gridTicks = ticks.isChecked
+                target.gridTop = top.isChecked; target.gridBottom = bottom.isChecked
+                target.gridLeft = left.isChecked; target.gridRight = right.isChecked
+                target.gridInterval = interval.text.toString().toFloatOrNull()?.coerceIn(0.0001f, 100f) ?: target.gridInterval
+                target.tickLength = tickLength.text.toString().toFloatOrNull()?.coerceIn(0f, 30f) ?: target.tickLength
+                target.gridPrecision = precision.text.toString().toIntOrNull()?.coerceIn(0, 6) ?: target.gridPrecision
+                target.gridLabelSize = labelSize.text.toString().toFloatOrNull()?.coerceIn(6f, 24f) ?: target.gridLabelSize
+                page.select(target); page.invalidate()
+            }.setNegativeButton("Cancel", null).show()
+    }
 
     private fun enableCoordinateLabels() {
         var frame = items.firstOrNull { it.type == "Map Frame" }
@@ -194,7 +232,16 @@ data class LayoutItem(
     var showGrid: Boolean = false,
     var showGridLabels: Boolean = false,
     var gridInterval: Float = 1f,
-    var bold: Boolean = false
+    var bold: Boolean = false,
+    var gridLines: Boolean = true,
+    var gridTicks: Boolean = true,
+    var gridTop: Boolean = true,
+    var gridBottom: Boolean = true,
+    var gridLeft: Boolean = true,
+    var gridRight: Boolean = true,
+    var tickLength: Float = 7f,
+    var gridPrecision: Int = 4,
+    var gridLabelSize: Float = 10f
 )
 
 class LayoutPage(context: android.content.Context, val items: MutableList<LayoutItem>) : View(context) {
