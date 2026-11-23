@@ -60,12 +60,23 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeVectorLayers(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
     GDALAllRegister();
-    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR, nullptr, nullptr, nullptr));
+    // Prefer the built-in OpenFileGDB driver for File Geodatabases, then
+    // fall back to GDAL's normal driver selection for GeoPackage/Shapefile/etc.
+    const char* gdbDrivers[] = {"OpenFileGDB", nullptr};
+    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(
+        path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+        gdbDrivers, nullptr, nullptr));
+    if (!ds) ds = static_cast<GDALDataset*>(GDALOpenEx(
+        path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+        nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("");
     std::ostringstream out;
     for (int i = 0; i < ds->GetLayerCount(); ++i) {
         OGRLayer* layer = ds->GetLayer(i);
-        if (layer) { if (i) out << "\n"; out << layer->GetName(); }
+        if (layer && layer->GetName()) {
+            if (out.tellp() > 0) out << "\n";
+            out << layer->GetName();
+        }
     }
     GDALClose(ds);
     return env->NewStringUTF(out.str().c_str());
