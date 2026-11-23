@@ -84,6 +84,195 @@ def numpy_status():
     return "\n".join(lines)
 
 
+def _raster_write(path, data, profile):
+    profile = dict(profile)
+    profile.update(driver="GTiff", count=1, dtype=str(data.dtype), compress="deflate")
+    with rasterio.open(path, "w", **profile) as dst:
+        dst.write(data, 1)
+    return path
+
+
+def raster_calculate(input_path, output_path, expression):
+    """Evaluate a constrained NumPy raster expression; band 1 is exposed as A."""
+    import ast
+    import operator
+    import rasterio
+    allowed_nodes = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Name,
+                     ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod,
+                     ast.USub, ast.UAdd, ast.Call, ast.Load)
+    tree = ast.parse(expression, mode="eval")
+    if any(not isinstance(node, allowed_nodes) for node in ast.walk(tree)):
+        raise ValueError("Expression contains an unsupported operation")
+    allowed_names = {"A", "abs", "sqrt", "log", "log10", "exp", "minimum", "maximum"}
+    if any(isinstance(node, ast.Name) and node.id not in allowed_names for node in ast.walk(tree)):
+        raise ValueError("Use A and supported NumPy functions only")
+    if any(isinstance(node, ast.Call) and not isinstance(node.func, ast.Name) for node in ast.walk(tree)):
+        raise ValueError("Only direct NumPy function calls are allowed")
+    funcs = {"abs": np.abs, "sqrt": np.sqrt, "log": np.log, "log10": np.log10,
+             "exp": np.exp, "minimum": np.minimum, "maximum": np.maximum}
+    with rasterio.open(input_path) as src:
+        a = src.read(1, masked=True).filled(np.nan).astype("float32")
+        result = eval(compile(tree, "<raster-expression>", "eval"),
+                      {"__builtins__": {}}, {"A": a, **funcs})
+        result = np.asarray(result, dtype="float32")
+        if result.shape != a.shape:
+            raise ValueError("Expression must return a raster with the same dimensions")
+        profile = src.profile.copy()
+    return _raster_write(output_path, result, profile)
+
+
+def raster_reclassify(input_path, output_path, classes=5):
+    import rasterio
+    classes = int(classes)
+    if classes < 2 or classes > 100:
+        raise ValueError("Class count must be between 2 and 100")
+    with rasterio.open(input_path) as src:
+        a = src.read(1, masked=True).filled(np.nan).astype("float32")
+        valid = np.isfinite(a)
+        if not valid.any():
+            raise ValueError("Raster has no valid numeric cells")
+        edges = np.linspace(float(np.nanmin(a)), float(np.nanmax(a)), classes + 1)
+        out = np.zeros(a.shape, dtype="uint8")
+        out[valid] = np.digitize(a[valid], edges[1:-1], right=False) + 1
+        profile = src.profile.copy()
+    profile.update(nodata=0)
+    return _raster_write(output_path, out, profile)
+
+
+def raster_clip_bounds(input_path, output_path, west, south, east, north):
+    import rasterio
+    from rasterio.windows import from_bounds
+    with rasterio.open(input_path) as src:
+        if east <= west or north <= south:
+            raise ValueError("Clip bounds must have west < east and south < north")
+        window = from_bounds(west, south, east, north, src.transform)
+        window = window.round_offsets().round_lengths()
+        data = src.read(1, window=window, boundless=False)
+        if data.size == 0:
+            raise ValueError("Clip bounds do not intersect the raster")
+        profile = src.profile.copy()
+        profile.update(width=data.shape[1], height=data.shape[0],
+                       transform=src.window_transform(window), count=1)
+    return _raster_write(output_path, data, profile)
+
+
+def raster_resample(input_path, output_path, width, height):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+    with rasterio.open(input_path) as src:
+        width, height = int(width), int(height)
+        if width < 1 or height < 1 or width > 20000 or height > 20000:
+            raise ValueError("Output dimensions must be 1–20000 pixels")
+        data = np.empty((height, width), dtype="float32")
+        transform = src.transform * src.transform.scale(src.width / width, src.height / height)
+        reproject(source=rasterio.band(src, 1), destination=data,
+                  src_transform=src.transform, src_crs=src.crs,
+                  dst_transform=transform, dst_crs=src.crs,
+                  resampling=Resampling.bilinear)
+        profile = src.profile.copy()
+        profile.update(width=width, height=height, transform=transform, count=1, dtype="float32")
+    return _raster_write(output_path, data, profile)
+
+
+def raster_convert(input_path, output_path):
+    from osgeo import gdal
+    fmt = "COG" if output_path.lower().endswith(".tif") else "GTiff"
+    ds = gdal.Open(input_path)
+    if ds is None:
+        raise RuntimeError("GDAL could not open the source raster")
+    out = gdal.Translate(output_path, ds, format=fmt)
+    if out is None:
+        raise RuntimeError("GDAL raster conversion failed")
+    out.FlushCache()
+    out = None
+    ds = None
+    return output_path
+
+
+def vector_convert(geojson_text, output_path):
+    from osgeo import gdal
+    import tempfile
+    src_path = output_path + ".source.geojson"
+    with open(src_path, "w", encoding="utf-8") as stream:
+        stream.write(geojson_text)
+    fmt = {"gpkg": "GPKG", "kml": "KML", "geojson": "GeoJSON", "json": "GeoJSON"}.get(
+        output_path.rsplit(".", 1)[-1].lower())
+    if not fmt:
+        raise ValueError("Supported vector outputs: .gpkg, .kml, .geojson")
+    src = gdal.OpenEx(src_path, gdal.OF_VECTOR)
+    if src is None:
+        raise RuntimeError("Could not create temporary GeoJSON source")
+    out = gdal.VectorTranslate(output_path, src, format=fmt)
+    if out is None:
+        raise RuntimeError("GDAL vector conversion failed")
+    out = None
+    src = None
+    try:
+        os.remove(src_path)
+    except OSError:
+        pass
+    return output_path
+
+
+def raster_to_polygon(input_path, output_path):
+    from osgeo import gdal, ogr, osr
+    src = gdal.Open(input_path)
+    if src is None:
+        raise RuntimeError("Could not open raster")
+    band = src.GetRasterBand(1)
+    driver = ogr.GetDriverByName("GPKG")
+    if os.path.exists(output_path):
+        os.remove(output_path)
+    vector = driver.CreateDataSource(output_path)
+    srs = osr.SpatialReference()
+    projection = src.GetProjection()
+    if projection:
+        srs.ImportFromWkt(projection)
+    layer = vector.CreateLayer("raster_polygons", srs=srs, geom_type=ogr.wkbPolygon)
+    field = ogr.FieldDefn("value", ogr.OFTReal)
+    layer.CreateField(field)
+    gdal.Polygonize(band, band.GetMaskBand(), layer, 0, [], callback=None)
+    vector = None
+    src = None
+    return output_path
+
+
+def polygon_to_raster(geojson_text, output_path, pixel_size=30):
+    from osgeo import gdal, ogr, osr
+    import tempfile
+    src_path = output_path + ".source.geojson"
+    with open(src_path, "w", encoding="utf-8") as stream:
+        stream.write(geojson_text)
+    vector = ogr.Open(src_path)
+    if vector is None:
+        raise RuntimeError("Could not open vector features")
+    layer = vector.GetLayer(0)
+    extent = layer.GetExtent()
+    pixel_size = float(pixel_size)
+    if pixel_size <= 0:
+        raise ValueError("Pixel size must be greater than zero")
+    min_x, max_x, min_y, max_y = extent
+    width = max(1, int(np.ceil((max_x - min_x) / pixel_size)))
+    height = max(1, int(np.ceil((max_y - min_y) / pixel_size)))
+    srs = layer.GetSpatialRef()
+    wkt = srs.ExportToWkt() if srs else None
+    target = gdal.GetDriverByName("GTiff").Create(output_path, width, height, 1, gdal.GDT_Byte,
+                                                   options=["COMPRESS=DEFLATE"])
+    target.SetGeoTransform((min_x, pixel_size, 0, max_y, 0, -pixel_size))
+    if wkt:
+        target.SetProjection(wkt)
+    target.GetRasterBand(1).Fill(0)
+    gdal.RasterizeLayer(target, [1], layer, burn_values=[1])
+    target.FlushCache()
+    target = None
+    vector = None
+    try:
+        os.remove(src_path)
+    except OSError:
+        pass
+    return output_path
+
 def array_calculation(values):
     """Return basic numeric diagnostics for a nested numeric list."""
     array = np.asarray(values, dtype=np.float64)
