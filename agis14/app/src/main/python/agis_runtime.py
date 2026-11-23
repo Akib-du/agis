@@ -130,7 +130,7 @@ def raster_composite_rgb(red_path, green_path, blue_path, output_path):
         if red.crs is None:
             raise ValueError("The Red reference raster must have a defined CRS.")
         profile = red.profile.copy()
-        profile.update(driver="GTiff", count=3, compress="deflate", predictor=2)
+        profile.update(driver="GTiff", count=3, compress="deflate")
         with WarpedVRT(green, crs=red.crs, transform=red.transform,
                        width=red.width, height=red.height,
                        resampling=Resampling.bilinear) as green_vrt, \
