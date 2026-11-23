@@ -256,7 +256,7 @@ class MainActivity : Activity() {
                         "DeleteVertex" -> deleteVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
-                        "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish sketch" }
+                        "MultiPoint", "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish Sketch" }
                         else -> { }
                     }
                     true
@@ -530,7 +530,8 @@ class MainActivity : Activity() {
             .setPositiveButton("Create and Digitize") { _, _ ->
                 val type = geometry.selectedItem.toString()
                 val sketchType = when (type) {
-                    "Point", "MultiPoint" -> "Point"
+                    "Point" -> "Point"
+                    "MultiPoint" -> "MultiPoint"
                     "LineString", "MultiLineString" -> "Line"
                     else -> "Polygon"
                 }
@@ -554,12 +555,14 @@ class MainActivity : Activity() {
             message("Active layer geometry is $geometryType. Choose a compatible layer or use Edit > Create Features.")
             return
         }
-        mode = type; sketch.clear(); status.text = "Tap map to add $type vertices • Edit > Finish Sketch"
+        mode = if (type == "Point" && geometryType == "MultiPoint") "MultiPoint" else type
+        sketch.clear(); status.text = if (mode == "Point") "Tap map once to create a point" else "Tap map to add $type vertices • Edit > Finish Sketch"
     }
 
     private fun finishSketch() {
         val layerType = layers.getOrNull(active)?.geometryType
         when (mode) {
+            "MultiPoint" -> if (sketch.isNotEmpty()) addGeometry(sketch.toList(), "MultiPoint") else { status.text = "Add at least one point"; return }
             "Line" -> if (sketch.size >= 2) addGeometry(sketch.toList(), layerType ?: "LineString") else { status.text = "A line needs at least two vertices"; return }
             "Polygon" -> if (sketch.size >= 3) addGeometry(sketch.toList(), layerType ?: "Polygon") else { status.text = "A polygon needs at least three vertices"; return }
             else -> { status.text = "No active line/polygon sketch"; return }
