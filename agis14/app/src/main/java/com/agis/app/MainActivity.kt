@@ -2774,7 +2774,7 @@ class MainActivity : Activity() {
             val vectorDir = File(cacheDir, "python_layers").apply { mkdirs() }
             rasters.forEach { raster ->
                 val path = raster.sourcePath.ifBlank { raster.pngPath }
-                if (path.isNotBlank()) layerItems.add(Triple(raster.name, "Raster", path).let { Triple(it.first, it.second, it.third) })
+                if (path.isNotBlank()) layerItems.add(Triple(raster.name, "Raster", path))
             }
             layers.forEach { layer ->
                 val file = File(vectorDir, "${layer.id}.geojson")
@@ -2820,17 +2820,6 @@ class MainActivity : Activity() {
             background = rounded(0xff17222d.toInt(), dp(6))
         }
         panel.addView(editor, LinearLayout.LayoutParams(-1, dp(230)))
-        editor.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) {
-                val cursor = editor.selectionStart
-                if (cursor > 0 && cursor <= (s?.length ?: 0) && s?.get(cursor - 1) == '=') {
-                    editor.post { if (editor.hasFocus()) showLayerSuggestions() }
-                }
-            }
-        })
-
         val output = TextView(this).apply {
             text = "Output will appear here."; textSize = 11f
             setTextColor(uiText); setPadding(dp(8), dp(7), dp(8), dp(7))
@@ -2894,6 +2883,17 @@ class MainActivity : Activity() {
             layerDialog?.show()
             layerDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(420))
         }
+
+        editor.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val cursor = editor.selectionStart
+                if (cursor > 0 && cursor <= (s?.length ?: 0) && s?.get(cursor - 1) == '=') {
+                    editor.post { if (editor.hasFocus()) showLayerSuggestions() }
+                }
+            }
+        })
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
