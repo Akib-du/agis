@@ -586,11 +586,23 @@ class MainActivity : Activity() {
                 layers.add(GisLayer(name = name.text.toString().ifBlank { "New_Features" }, geometryType = geometryType))
                 active = layers.lastIndex; refresh()
                 val pending = pendingSketchType
-                if (pending != null) {
-                    mode = pending
-                    pendingSketchType = null
-                    status.text = "Created ${layers[active].name} • tap map to digitize $pending"
-                } else status.text = "Created ${layers[active].name} • choose a drawing tool"
+                val sketchMode = pending ?: when (geometryType) {
+                    "Point" -> "Point"
+                    "MultiPoint" -> "MultiPoint"
+                    "LineString", "MultiLineString" -> "Line"
+                    "Polygon", "MultiPolygon" -> "Polygon"
+                    else -> null
+                }
+                pendingSketchType = null
+                sketch.clear()
+                mode = sketchMode
+                status.text = when (sketchMode) {
+                    "Point" -> "Created ${layers[active].name} • tap map to place a point"
+                    "MultiPoint" -> "Created ${layers[active].name} • tap map to add points, then Edit > Finish Sketch"
+                    "Line" -> "Created ${layers[active].name} • tap map to add line vertices, then Edit > Finish Sketch"
+                    "Polygon" -> "Created ${layers[active].name} • tap map to add polygon vertices, then Edit > Finish Sketch"
+                    else -> "Created ${layers[active].name} • choose a drawing tool"
+                }
             }.setNegativeButton("Cancel") { _, _ -> pendingSketchType = null }.show()
     }
 
