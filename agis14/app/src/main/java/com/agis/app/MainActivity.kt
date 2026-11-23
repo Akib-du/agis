@@ -1531,7 +1531,7 @@ class MainActivity : Activity() {
                         override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
                         override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                             breaks.isEnabled = position == 2
-                            classCount.isEnabled = position != 2
+                            classCount.isEnabled = true
                         }
                     }
                     val dialog = AlertDialog.Builder(this).setTitle("Raster Reclassify • \${raster.name}")
@@ -1542,11 +1542,14 @@ class MainActivity : Activity() {
                             val count = classCount.text.toString().toIntOrNull()
                             val manualBreaks = breaks.text.toString().trim()
                             val mode = when (method.selectedItemPosition) { 1 -> "quantile"; 2 -> "manual"; else -> "equal" }
-                            if (mode != "manual" && (count == null || count !in 2..255)) {
+                            if (count == null || count !in 2..255) {
                                 message("Enter a class number from 2 to 255"); return@setOnClickListener
                             }
-                            if (mode == "manual" && manualBreaks.isBlank()) {
-                                message("Enter at least one manual break value"); return@setOnClickListener
+                            if (mode == "manual") {
+                                val enteredBreaks = manualBreaks.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                                if (enteredBreaks.size != count - 1) {
+                                    message("For $count classes, enter exactly ${count - 1} break values."); return@setOnClickListener
+                                }
                             }
                             dialog.dismiss()
                             val safe = raster.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Raster" }

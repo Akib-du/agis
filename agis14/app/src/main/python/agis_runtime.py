@@ -507,16 +507,24 @@ def raster_histogram_json(input_path):
     import json
     import rasterio
     with rasterio.open(input_path) as src:
-        band = src.read(1, masked=True)
-        values = np.asarray(band.compressed(), dtype=np.float64)
-        values = values[np.isfinite(values)]
-        if values.size == 0:
+        minimum, maximum, total = float("inf"), float("-inf"), 0
+        for _, window in src.block_windows(1):
+            values = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                minimum, maximum = min(minimum, float(values.min())), max(maximum, float(values.max()))
+                total += int(values.size)
+        if total == 0:
             raise ValueError("The selected raster contains no valid numeric pixels.")
-        minimum, maximum = float(values.min()), float(values.max())
         edges = np.linspace(minimum - 0.5, maximum + 0.5, 21) if maximum <= minimum else np.linspace(minimum, maximum, 21)
-        counts, edges = np.histogram(values, bins=edges)
+        counts = np.zeros(20, dtype=np.int64)
+        for _, window in src.block_windows(1):
+            values = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                counts += np.histogram(values, bins=edges)[0]
         bins = [{"from": float(edges[i]), "to": float(edges[i + 1]), "count": int(counts[i])} for i in range(len(counts))]
-        return json.dumps({"min": minimum, "max": maximum, "valid_pixels": int(values.size), "bins": bins})
+        return json.dumps({"min": minimum, "max": maximum, "valid_pixels": total, "bins": bins})
 
 
 def raster_reclassify(input_path, output_path, method="equal", class_count=5, breaks_text=""):
