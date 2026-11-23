@@ -90,5 +90,7 @@ data class GisRasterLayer(
     var band: Int = 1,
     var colorRamp: Int = 0,
     var reverseRamp: Boolean = false,
+    var rasterMin: Double = Double.NaN,
+    var rasterMax: Double = Double.NaN,
     var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
 )
