@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.*
 import kotlin.math.min
 import kotlin.math.ceil
+import kotlin.math.pow
 import java.util.Locale
 
 class LayoutActivity : Activity() {
@@ -468,7 +469,52 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
             }
         }
         if (frame.showGrid) {
-            val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
+            val interval = frame.gridInterval.toDouble().coerceAtLeast(0.0001)
+            val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
+            val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
+            val labelPaint = paint(frame.color).apply { textSize = frame.gridLabelSize; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); setShadowLayer(2f, 0f, 0f, Color.WHITE) }
+            val tick = frame.tickLength
+            when (frame.gridType) {
+                "Measured Grid" -> {
+                    val centerLon=(minLon+maxLon)/2.0; val centerLat=(minLat+maxLat)/2.0
+                    val zone=(((centerLon+180.0)/6.0).toInt()+1).coerceIn(1,60)
+                    val corners=listOf(utmForward(minLon,minLat,zone),utmForward(minLon,maxLat,zone),utmForward(maxLon,minLat,zone),utmForward(maxLon,maxLat,zone))
+                    val minE=corners.minOf{it.first}; val maxE=corners.maxOf{it.first}; val minN=corners.minOf{it.second}; val maxN=corners.maxOf{it.second}
+                    val step=if(interval<100.0)1000.0 else interval
+                    var e=ceil(minE/step)*step; var guard=0
+                    while(e<=maxE+step*1e-8 && guard++<300){
+                        val path=Path()
+                        for(j in 0..24){val n=minN+(maxN-minN)*j/24.0;val ll=utmInverse(e,n,zone,centerLat>=0);val px=sx(ll.first);val py=sy(ll.second);if(j==0)path.moveTo(px,py)else path.lineTo(px,py)}
+                        if(frame.gridLines)c.drawPath(path,gridPaint)
+                        val llb=utmInverse(e,minN,zone,centerLat>=0);val llt=utmInverse(e,maxN,zone,centerLat>=0);val xb=sx(llb.first);val xt=sx(llt.first)
+                        if(frame.gridTicks){if(frame.gridBottom)c.drawLine(xb,top+height-tick,xb,top+height,tickPaint);if(frame.gridTop)c.drawLine(xt,top,xt,top+tick,tickPaint)}
+                        val label=e.toLong().toString()+" E"
+                        if(frame.showGridLabels){if(frame.gridBottom)c.drawText(label,(xb-labelPaint.measureText(label)/2).coerceIn(left,left+width-labelPaint.measureText(label)),top+height-4f,labelPaint);if(frame.gridTop)c.drawText(label,(xt-labelPaint.measureText(label)/2).coerceIn(left,left+width-labelPaint.measureText(label)),top+labelPaint.textSize+2f,labelPaint)}
+                        e+=step
+                    }
+                    var n=ceil(minN/step)*step;guard=0
+                    while(n<=maxN+step*1e-8 && guard++<300){
+                        val path=Path()
+                        for(j in 0..24){val lon=minLon+(maxLon-minLon)*j/24.0;val u=utmForward(lon,centerLat,zone);val ll=utmInverse(u.first,n,zone,centerLat>=0);val px=sx(ll.first);val py=sy(ll.second);if(j==0)path.moveTo(px,py)else path.lineTo(px,py)}
+                        if(frame.gridLines)c.drawPath(path,gridPaint)
+                        val l=utmInverse(utmForward(minLon,centerLat,zone).first,n,zone,centerLat>=0);val r=utmInverse(utmForward(maxLon,centerLat,zone).first,n,zone,centerLat>=0);val yl=sy(l.second);val yr=sy(r.second)
+                        if(frame.gridTicks){if(frame.gridLeft)c.drawLine(left,yl,left+tick,yl,tickPaint);if(frame.gridRight)c.drawLine(left+width-tick,yr,left+width,yr,tickPaint)}
+                        val label=n.toLong().toString()+" N"
+                        if(frame.showGridLabels){if(frame.gridLeft)c.drawText(label,left+3f,(yl-3f).coerceAtLeast(top+8f),labelPaint);if(frame.gridRight)c.drawText(label,left+width-labelPaint.measureText(label)-3f,(yr-3f).coerceAtLeast(top+8f),labelPaint)}
+                        n+=step
+                    }
+                }
+                "Reference Grid" -> {
+                    val divisions=4
+                    for(i in 0..divisions){val x=left+width*i/divisions;val y=top+height*i/divisions
+                        if(frame.gridLines){c.drawLine(x,top,x,top+height,gridPaint);c.drawLine(left,y,left+width,y,gridPaint)}
+                        if(frame.gridTicks){if(frame.gridTop)c.drawLine(x,top,x,top+tick,tickPaint);if(frame.gridBottom)c.drawLine(x,top+height-tick,x,top+height,tickPaint);if(frame.gridLeft)c.drawLine(left,y,left+tick,y,tickPaint);if(frame.gridRight)c.drawLine(left+width-tick,y,left+width,y,tickPaint)}
+                        val col=('A'.code+i).toChar().toString();val row=(divisions-i).toString()
+                        if(frame.showGridLabels){if(frame.gridTop)c.drawText(col,x-4f,top+labelPaint.textSize+2f,labelPaint);if(frame.gridBottom)c.drawText(col,x-4f,top+height-4f,labelPaint);if(frame.gridLeft)c.drawText(row,left+3f,y-3f,labelPaint);if(frame.gridRight)c.drawText(row,left+width-labelPaint.measureText(row)-3f,y-3f,labelPaint)}
+                    }
+                }
+                else -> {
+val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
             val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
             val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
             val labelPaint = paint(frame.color).apply {
@@ -508,6 +554,8 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     if (frame.gridRight) c.drawText(label, left + width - labelPaint.measureText(label) - 3f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
                 }
                 latitude += interval
+            }
+                }
             }
         }
         c.restore()
