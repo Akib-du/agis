@@ -1317,6 +1317,8 @@ class MainActivity : Activity() {
             val distance = org.locationtech.jts.geom.LineSegment(coordinates[i], coordinates[i + 1]).distance(query)
             if (distance < minDistance) { minDistance = distance; segment = i }
         }
+        val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
+        if (minDistance > tolerance) { status.text = "Tap closer to a line segment or polygon boundary"; mode = null; return }
         coordinates.add(segment + 1, query)
         val factory = GeometryFactory()
         val ring = if (polygon != null) {
@@ -1342,6 +1344,8 @@ class MainActivity : Activity() {
         val coordinates = line.coordinates.toMutableList()
         val query = Coordinate(point.longitude, point.latitude)
         val index = coordinates.indices.minByOrNull { coordinates[it].distance(query) } ?: return
+        val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
+        if (coordinates[index].distance(query) > tolerance) { status.text = "Tap closer to a vertex"; mode = null; return }
         val closed = polygon != null
         if (coordinates.size < if (closed) 5 else 3) {
             message("Cannot delete vertex: geometry would become invalid")
