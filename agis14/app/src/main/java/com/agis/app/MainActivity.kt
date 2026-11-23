@@ -576,19 +576,74 @@ class MainActivity : Activity() {
 
     private fun importGdbTree(treeUri: Uri) {
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: error("Could not open the selected folder")
-        val rootName = rootDoc.name ?: "FileGeodatabase"
-        status.text = "Copying selected geodatabase folder into app storage…"
+        val rootName = rootDoc.name ?: "Selected folder"
+        status.text = "Copying folder and searching for all File Geodatabases…"
         Thread {
             try {
-                val target = File(cacheDir, "gdb_${System.currentTimeMillis()}").apply { mkdirs() }
+                val target = File(cacheDir, "gdb_" + System.currentTimeMillis()).apply { mkdirs() }
                 val copied = copyDocumentTree(rootDoc, target)
-                val gdb = if (copied.isDirectory && copied.name.endsWith(".gdb", true)) copied
-                    else copied.walkTopDown().firstOrNull { it.isDirectory && it.name.endsWith(".gdb", true) } ?: copied
-                runOnUiThread { importOgrDataset(gdb.absolutePath, rootName) }
-            } catch (e: Exception) { runOnUiThread { message("Could not copy File Geodatabase: ${e.message}") } }
+                val gdbDirs = copied.walkTopDown().filter { it.isDirectory && it.name.endsWith(".gdb", true) }.sortedBy { it.absolutePath }.toList()
+                if (gdbDirs.isEmpty()) {
+                    runOnUiThread { message("No .gdb folder was found inside '" + rootName + "'. Select the parent folder containing one or more .gdb folders.") }
+                    return@Thread
+                }
+                val entries = mutableListOf<Pair<String, String>>()
+                val diagnostics = mutableListOf<String>()
+                gdbDirs.forEach { gdb ->
+                    val names = GdalEngine.vectorLayers(gdb.absolutePath)
+                    if (names.isEmpty()) diagnostics.add(gdb.name + ": " + GdalEngine.inspect(gdb.absolutePath))
+                    names.forEach { layerName -> entries.add(gdb.absolutePath to layerName) }
+                }
+                runOnUiThread {
+                    if (entries.isEmpty()) message("Found " + gdbDirs.size + " GDB folder(s), but GDAL found no vector layers.\n\n" + diagnostics.joinToString("\n\n") + "\n\nAvailable drivers:\n" + GdalEngine.nativeDrivers())
+                    else showGdbLayerPicker(entries, gdbDirs.size)
+                }
+            } catch (e: Exception) { runOnUiThread { message("Could not scan File Geodatabase folder: " + e.message) } }
         }.start()
     }
 
+    private fun showGdbLayerPicker(entries: List<Pair<String, String>>, gdbCount: Int) {
+        val selected = BooleanArray(entries.size) { true }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(12, 6, 12, 6) }
+        panel.addView(TextView(this).apply { text = "Found " + gdbCount + " GDB folder(s) and " + entries.size + " vector layer(s). All layers are selected."; textSize = 13f; setTextColor(0xff26352d.toInt()); setPadding(4, 5, 4, 10) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        entries.forEachIndexed { index, entry ->
+            list.addView(CheckBox(this).apply {
+                text = File(entry.first).name + " / " + entry.second; textSize = 12f; isChecked = true; setPadding(4, 5, 4, 5)
+                setOnCheckedChangeListener { _, checked -> selected[index] = checked }
+            })
+        }
+        panel.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 420))
+        AlertDialog.Builder(this).setTitle("Load File Geodatabase layers").setView(panel)
+            .setPositiveButton("Load selected") { _, _ ->
+                val chosen = entries.filterIndexed { index, _ -> selected[index] }
+                if (chosen.isEmpty()) message("Select at least one layer.") else importGdbLayersSequentially(chosen)
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun importGdbLayersSequentially(entries: List<Pair<String, String>>) {
+        status.text = "Importing " + entries.size + " selected GDB layer(s)…"
+        Thread {
+            val imported = mutableListOf<GisLayer>()
+            val failures = mutableListOf<String>()
+            entries.forEachIndexed { index, entry ->
+                try {
+                    val json = GdalEngine.readVector(entry.first, entry.second)
+                    val layer = GeoJson.parse(json, File(entry.first).nameWithoutExtension + "_" + entry.second)
+                    layer.crs = "EPSG:4326"
+                    imported.add(layer)
+                } catch (e: Exception) { failures.add(File(entry.first).name + " / " + entry.second + ": " + e.message) }
+                runOnUiThread { status.text = "Reading GDB layers " + (index + 1) + "/" + entries.size + "…" }
+            }
+            runOnUiThread {
+                imported.forEach { layers.add(it) }
+                if (imported.isNotEmpty()) active = layers.lastIndex
+                render(); refresh()
+                status.text = "Loaded " + imported.size + "/" + entries.size + " GDB layers"
+                if (failures.isNotEmpty()) message("Loaded " + imported.size + " layer(s); " + failures.size + " failed:\n\n" + failures.joinToString("\n\n"))
+            }
+        }.start()
+    }
     private fun copyDocumentTree(document: DocumentFile, parent: File): File {
         val name = (document.name ?: "folder").replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(parent, name)
