@@ -58,6 +58,8 @@ class MainActivity : Activity() {
     private lateinit var contents: LinearLayout
     private lateinit var status: TextView
     private lateinit var coordinateReadout: TextView
+    private lateinit var ribbonPanel: LinearLayout
+    private var selectedRibbon = "Map"
     private var mode: String? = null
     private val sketch = mutableListOf<LatLng>()
     private var pendingDocument: String? = null
