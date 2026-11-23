@@ -976,6 +976,10 @@ class MainActivity : Activity() {
                     }.minByOrNull { it.third }
                     if (nearest == null || nearest.third > 34.0) return false
                     selectedHandleIndex = nearest.first
+                } else {
+                    val hit = GeometryFactory().createPoint(Coordinate(start.longitude, start.latitude))
+                    val hitTolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00003, 0.015)
+                    if (original.distance(hit) > hitTolerance) return false
                 }
                 dragStart = start
                 dragOriginal = original
@@ -1221,13 +1225,18 @@ class MainActivity : Activity() {
                 PythonEngine.runRasterTool(this, action, input, output.absolutePath, options)
                 if (!output.exists() || output.length() == 0L) error("Processing finished without creating an output file")
                 runOnUiThread {
+                    if (action == "vector-convert" || action == "raster-to-polygon") {
+                        importOgrDataset(output.absolutePath, suggestedName)
+                    } else {
+                        importRaster(output, suggestedName)
+                    }
                     pendingExportFile = output
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = mime
                         putExtra(Intent.EXTRA_TITLE, suggestedName)
                     }, exportCode)
-                    status.text = "$action complete • choose where to save the output"
+                    status.text = "$action complete • output added to map • choose where to save a copy"
                 }
             } catch (e: Exception) {
                 runOnUiThread {
