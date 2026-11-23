@@ -233,6 +233,7 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 c.save()
                 c.clipRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2)
                 c.drawRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2, fill)
+                drawMapContent(c, e)
                 if (e.showGrid) {
                     val step = (e.gridInterval * 35f).coerceIn(18f, 180f)
                     var x = e.x + step
@@ -304,6 +305,68 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 for (i in 1..2) c.drawLine(e.x + i * e.w / 3, e.y + 25, e.x + i * e.w / 3, e.y + e.h, line)
             }
         }
+    }
+
+    private fun drawMapContent(c: Canvas, frame: LayoutItem) {
+        val rasterLayers = LayoutSession.rasters.filter { it.visible }
+        val vectorLayers = LayoutSession.vectors.filter { it.visible }
+        val allCoords = mutableListOf<Pair<Double, Double>>()
+        rasterLayers.forEach { r ->
+            allCoords.add(r.topLeftLon to r.topLeftLat); allCoords.add(r.topRightLon to r.topRightLat)
+            allCoords.add(r.bottomRightLon to r.bottomRightLat); allCoords.add(r.bottomLeftLon to r.bottomLeftLat)
+        }
+        vectorLayers.forEach { layer -> layer.features.forEach { feature ->
+            feature.geometry.coordinates.forEach { allCoords.add(it.x to it.y) }
+        } }
+        if (allCoords.isEmpty()) {
+            val p = paint("#718096").apply { textSize = 17f; textAlign = Paint.Align.CENTER }
+            c.drawText("No visible map layers", frame.x + frame.w / 2f, frame.y + frame.h / 2f, p)
+            return
+        }
+        val minLon = allCoords.minOf { it.first }; val maxLon = allCoords.maxOf { it.first }
+        val minLat = allCoords.minOf { it.second }; val maxLat = allCoords.maxOf { it.second }
+        val lonSpan = (maxLon - minLon).coerceAtLeast(1e-9)
+        val latSpan = (maxLat - minLat).coerceAtLeast(1e-9)
+        val pad = 8f
+        val left = frame.x + pad; val top = frame.y + pad
+        val width = frame.w - pad * 2; val height = frame.h - pad * 2
+        fun sx(lon: Double) = left + ((lon - minLon) / lonSpan * width).toFloat()
+        fun sy(lat: Double) = top + ((maxLat - lat) / latSpan * height).toFloat()
+        c.save()
+        c.clipRect(left, top, left + width, top + height)
+        rasterLayers.forEach { raster ->
+            val bitmap = runCatching { BitmapFactory.decodeFile(raster.pngPath) }.getOrNull() ?: return@forEach
+            val rLeft = listOf(raster.topLeftLon, raster.bottomLeftLon).minOrNull() ?: minLon
+            val rRight = listOf(raster.topRightLon, raster.bottomRightLon).maxOrNull() ?: maxLon
+            val rTop = listOf(raster.topLeftLat, raster.topRightLat).maxOrNull() ?: maxLat
+            val rBottom = listOf(raster.bottomLeftLat, raster.bottomRightLat).minOrNull() ?: minLat
+            val dst = RectF(sx(rLeft), sy(rTop), sx(rRight), sy(rBottom))
+            val alpha = Paint(3).apply { isFilterBitmap = true; this.alpha = 255 }
+            c.drawBitmap(bitmap, null, dst, alpha)
+            bitmap.recycle()
+        }
+        vectorLayers.forEachIndexed { index, layer ->
+            val color = intArrayOf(0xffd95f59.toInt(), 0xff247ba0.toInt(), 0xff6a994e.toInt(), 0xff8f5da2.toInt(), 0xffe09f3e.toInt())[index % 5]
+            layer.features.forEach { feature ->
+                val g = feature.geometry
+                val path = Path()
+                val coords = g.coordinates
+                if (coords.isNotEmpty()) {
+                    path.moveTo(sx(coords[0].x), sy(coords[0].y))
+                    for (i in 1 until coords.size) path.lineTo(sx(coords[i].x), sy(coords[i].y))
+                    if (g.geometryType.contains("Polygon")) path.close()
+                    val isPolygon = g.geometryType.contains("Polygon")
+                    val p = Paint(3).apply {
+                        this.color = color
+                        style = if (isPolygon) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+                        strokeWidth = if (isPolygon) 1.3f else 2.2f
+                        if (isPolygon) alpha = 85
+                    }
+                    c.drawPath(path, p)
+                }
+            }
+        }
+        c.restore()
     }
 
     fun exportBitmap(): Bitmap {
