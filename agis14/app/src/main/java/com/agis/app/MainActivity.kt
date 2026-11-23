@@ -1278,6 +1278,8 @@ class MainActivity : Activity() {
             try {
                 val region = currentMap.projection.visibleRegion
                 val corners = listOf(region.farLeft, region.farRight, region.nearLeft, region.nearRight)
+                    .filterNotNull()
+                require(corners.size == 4) { "The map has not finished calculating its visible extent. Please try again." }
                 val southValue = corners.minOf { it.latitude }
                 val northValue = corners.maxOf { it.latitude }
                 val westValue = corners.minOf { it.longitude }
