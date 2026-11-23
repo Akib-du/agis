@@ -1269,6 +1269,41 @@ class MainActivity : Activity() {
         val north = field("North latitude", "", true)
         val west = field("West longitude", "", true)
         val east = field("East longitude", "", true)
+        fun useCurrentMapExtent(showMessage: Boolean = true) {
+            val currentMap = map
+            if (currentMap == null) {
+                if (showMessage) message("Map is not ready yet. Please try again.")
+                return
+            }
+            try {
+                val region = currentMap.projection.visibleRegion
+                val corners = listOf(region.farLeft, region.farRight, region.nearLeft, region.nearRight)
+                val southValue = corners.minOf { it.latitude }
+                val northValue = corners.maxOf { it.latitude }
+                val westValue = corners.minOf { it.longitude }
+                val eastValue = corners.maxOf { it.longitude }
+                require(northValue > southValue && eastValue > westValue) {
+                    "The current map view crosses the 180° meridian. Zoom or pan to a non-wrapping extent."
+                }
+                south.setText(String.format(Locale.US, "%.6f", southValue))
+                north.setText(String.format(Locale.US, "%.6f", northValue))
+                west.setText(String.format(Locale.US, "%.6f", westValue))
+                east.setText(String.format(Locale.US, "%.6f", eastValue))
+                if (showMessage) status.text = "AOI updated from current map extent"
+            } catch (e: Exception) {
+                if (showMessage) message("Could not read the current map extent: ${e.message}")
+            }
+        }
+        val extentButton = Button(this).apply {
+            text = "Use Current Map Extent"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(uiBlue)
+            setOnClickListener { useCurrentMapExtent(true) }
+        }
+        panel.addView(extentButton, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(5) })
+        useCurrentMapExtent(false)
         val grid = GridLayout(this).apply { columnCount = 2 }
         listOf(south, north, west, east).forEach { view ->
             (view.parent as? ViewGroup)?.removeView(view)
