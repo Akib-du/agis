@@ -4,6 +4,7 @@ The app bundles Android ARM64 builds of NumPy, GDAL/OGR Python bindings,
 and Rasterio, all targeting CPython 3.13 and Android API 24.
 """
 import platform
+import os
 import numpy as np
 
 
@@ -85,6 +86,7 @@ def numpy_status():
 
 
 def _raster_write(path, data, profile):
+    import rasterio
     profile = dict(profile)
     profile.update(driver="GTiff", count=1, dtype=str(data.dtype), compress="deflate")
     with rasterio.open(path, "w", **profile) as dst:
