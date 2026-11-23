@@ -68,6 +68,9 @@ class MainActivity : Activity() {
     private var mode: String? = null
     private val sketch = mutableListOf<LatLng>()
     private var pendingDocument: String? = null
+    private var currentProjectUri: Uri? = null
+    private val undoHistory = ArrayDeque<String>()
+    private val redoHistory = ArrayDeque<String>()
     private var selectedLayer = -1
     private var selectedFeature = -1
     private var pendingSketchType: String? = null
@@ -116,8 +119,8 @@ class MainActivity : Activity() {
             text = "🌐  aGIS"; textSize = 18f; setTextColor(uiText); setTypeface(null, 1)
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        listOf("▣" to { saveProject() }, "↶" to { message("Undo is not yet available for this edit session") },
-            "↻" to { refresh() }, "⚙" to { mapProperties() }).forEach { (symbol, action) -> header.addView(headerIcon(symbol, action)) }
+        listOf("＋" to { newProject() }, "↶" to { undo() }, "↷" to { redo() },
+            "▣" to { saveProject() }, "⚙" to { mapProperties() }).forEach { (symbol, action) -> header.addView(headerIcon(symbol, action)) }
         root.addView(header)
 
         val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xff202d3a.toInt()) }
@@ -474,11 +477,65 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Map properties").setMessage(details).setPositiveButton("OK", null).show()
     }
 
-    private fun projectMenu() = menu("Project", listOf("New project", "Open project (.agis)", "Save project (.agis)", "Open data", "Save active vector layer as GeoJSON", "Layer list")) {
+    private fun projectMenu() = menu("Project", listOf("New project", "Open project (.agis)", "Save", "Save As…", "Open data", "Save active vector layer as GeoJSON", "Layer list")) {
         when (it) {
-            0 -> { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }
-            1 -> openProject(); 2 -> saveProject(); 3 -> openData(); 4 -> saveGeoJson(); 5 -> showContents()
+            0 -> newProject()
+            1 -> openProject()
+            2 -> saveProject()
+            3 -> saveProjectAs()
+            4 -> openData()
+            5 -> saveGeoJson()
+            6 -> showContents()
         }
+    }
+
+    private fun newProject() {
+        AlertDialog.Builder(this).setTitle("Create new project?")
+            .setMessage("This will clear the current map layers and start a blank project. Save your current project first if you need it.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("New Project") { _, _ ->
+                layers.clear(); rasters.clear(); active = 0; selectedLayer = -1; selectedFeature = -1
+                sketch.clear(); mode = null; currentProjectUri = null
+                undoHistory.clear(); redoHistory.clear(); rasterStyleIds.clear()
+                map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(23.81, 90.41), 6.0))
+                render(); refresh(); status.text = "New blank project"
+            }.show()
+    }
+
+    private fun projectSnapshot(): String {
+        val camera = map?.cameraPosition
+        val target = camera?.target ?: LatLng(23.81, 90.41)
+        return GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0)
+    }
+
+    private fun pushUndo() {
+        undoHistory.addLast(projectSnapshot())
+        while (undoHistory.size > 50) undoHistory.removeFirst()
+        redoHistory.clear()
+    }
+
+    private fun restoreProjectSnapshot(snapshot: String) {
+        val loaded = GisProject.decode(snapshot)
+        layers.clear(); layers.addAll(loaded.layers)
+        active = loaded.activeLayer
+        selectedLayer = -1; selectedFeature = -1
+        sketch.clear(); mode = null
+        render(); refresh()
+        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loaded.latitude, loaded.longitude), loaded.zoom))
+    }
+
+    private fun undo() {
+        if (undoHistory.isEmpty()) { status.text = "Nothing to undo"; return }
+        redoHistory.addLast(projectSnapshot())
+        restoreProjectSnapshot(undoHistory.removeLast())
+        status.text = "Undo completed"
+    }
+
+    private fun redo() {
+        if (redoHistory.isEmpty()) { status.text = "Nothing to redo"; return }
+        undoHistory.addLast(projectSnapshot())
+        restoreProjectSnapshot(redoHistory.removeLast())
+        status.text = "Redo completed"
     }
 
     private fun editMenu() = menu("Edit", listOf(
