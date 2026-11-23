@@ -116,7 +116,7 @@ class MainActivity : Activity() {
         quickActions.addView(smallButton("Add vector") { openData() })
         quickActions.addView(smallButton("Add raster") { openData() })
         quickActions.addView(smallButton("Save project") { saveProject() })
-        sidebar.addView(quickActions)
+        sidebar.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(quickActions) })
         sidebar.addView(CheckBox(this).apply {
             text = "Show basemap"; textSize = 11f; setTextColor(0xff333333.toInt()); isChecked = true
             setOnCheckedChangeListener { _, checked -> setBasemap(if (checked) "OpenStreetMap" else "None") }
@@ -716,7 +716,7 @@ class MainActivity : Activity() {
                 row.addView(smallButton("⋮") { menu(raster.name, listOf("Zoom to raster", "Remove raster")) { action ->
                     if (action == 0) zoomRaster(raster) else { rasters.removeAt(i); render(); refresh() }
                 } })
-                contents.addView(row)
+                contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
             }
         }
         if (layers.isNotEmpty()) {
