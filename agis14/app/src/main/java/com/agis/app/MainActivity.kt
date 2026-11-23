@@ -134,9 +134,9 @@ class MainActivity : Activity() {
         zoomPanel.addView(mapControl("−", 34) { map?.animateCamera(CameraUpdateFactory.zoomOut()) })
         mapFrame.addView(zoomPanel, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.TOP))
         mapFrame.addView(mapControl("Draw", 42) { drawMenu() },
-            FrameLayout.LayoutParams(52, 42, Gravity.LEFT or Gravity.TOP).apply { topMargin = 82; leftMargin = 5 })
+            FrameLayout.LayoutParams(78, 46, Gravity.LEFT or Gravity.TOP).apply { topMargin = 82; leftMargin = 5 })
         mapFrame.addView(mapControl("My\nplace", 44) { currentLocation() },
-            FrameLayout.LayoutParams(58, 44, Gravity.LEFT or Gravity.TOP).apply { topMargin = 128; leftMargin = 5 })
+            FrameLayout.LayoutParams(78, 48, Gravity.LEFT or Gravity.TOP).apply { topMargin = 128; leftMargin = 5 })
 
         val topRight = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -161,7 +161,7 @@ class MainActivity : Activity() {
         mapFrame.addView(topRight, FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT or Gravity.TOP))
         mapFrame.addView(mapControl("▧\nSelect", 54) {
             mode = "Select"; status.text = "Select mode • tap a vector feature to edit it"
-        }, FrameLayout.LayoutParams(54, 56, Gravity.RIGHT or Gravity.TOP).apply { topMargin = 78; rightMargin = 7 })
+        }, FrameLayout.LayoutParams(78, 56, Gravity.RIGHT or Gravity.TOP).apply { topMargin = 78; rightMargin = 7 })
 
         coordinateReadout = TextView(this).apply {
             text = "Map coordinates appear here"; textSize = 9f; setTextColor(0xff39433e.toInt())
@@ -217,9 +217,10 @@ class MainActivity : Activity() {
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 13f; gravity = Gravity.CENTER; setTextColor(0xff26352d.toInt())
+        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff26352d.toInt())
+        minWidth = 60; setPadding(5, 4, 5, 4)
         setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(36, height).apply { setMargins(1, 1, 1, 1) }
+        layoutParams = LinearLayout.LayoutParams(60, height).apply { setMargins(2, 2, 2, 2) }
     }
 
     private fun showRibbonTab(tab: String) {
