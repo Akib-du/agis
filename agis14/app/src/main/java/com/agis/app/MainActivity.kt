@@ -2040,6 +2040,7 @@ class MainActivity : Activity() {
         if (layers.isEmpty()) { message("Load or create a vector layer first"); return }
         val layer = layers[active]
         status.text = "Preparing ${format} export…"
+        showToolProgress("Exporting vector dataset")
         Thread {
             val result = runCatching {
                 val dir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -2053,7 +2054,8 @@ class MainActivity : Activity() {
                         putExtra(Intent.EXTRA_TITLE, file.name)
                     }, exportCode)
                     status.text = "${format} package ready • choose where to save"
-                }.onFailure { message("${format} export failed:\n${it.message}"); status.text = "Export failed" }
+                    hideToolProgress()
+                }.onFailure { hideToolProgress(); message("${format} export failed:\n${it.message}"); status.text = "Export failed" }
             }
         }.start()
     }
