@@ -85,111 +85,157 @@ class MainActivity : Activity() {
     private val locationPermissionCode = 77
     private val blankStyle = """{"version":8,"name":"aGIS Blank","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#e9efed"}}]}"""
 
+    private val uiBg = 0xff1f2b38.toInt()
+    private val uiPanel = 0xff243545.toInt()
+    private val uiPanel2 = 0xff2b3b4b.toInt()
+    private val uiText = 0xffe5edf4.toInt()
+    private val uiMuted = 0xffaebdca.toInt()
+    private val uiBlue = 0xff3988c8.toInt()
+    private var activeRibbonTab = "Map"
+    private lateinit var tabButtons: MutableMap<String, TextView>
+    private lateinit var leftPanel: LinearLayout
+    private lateinit var rightPanel: LinearLayout
+    private lateinit var workspace: LinearLayout
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
         GdalEngine.initialize(this)
-
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(uiBg) }
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 0, 8, 0)
-            setBackgroundColor(0xff176b4b.toInt())
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(10), 0); setBackgroundColor(0xff1c2733.toInt())
         }
         header.addView(TextView(this).apply {
-            text = "aGIS Mobile"; textSize = 18f; setTextColor(Color.WHITE); setTypeface(null, 1)
-        }, LinearLayout.LayoutParams(0, 52, 1f))
-        header.addView(headerButton("+ Open data") { openData() })
-        header.addView(headerButton("+ GDB folder") { openGdbFolder() })
+            text = "🌐  aGIS"; textSize = 18f; setTextColor(uiText); setTypeface(null, 1)
+            gravity = Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        listOf("▣" to { saveProject() }, "↶" to { message("Undo is not yet available for this edit session") },
+            "↻" to { refresh() }, "⚙" to { mapProperties() }).forEach { (symbol, action) -> header.addView(headerIcon(symbol, action)) }
         root.addView(header)
-        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
-        val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
-        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Raster", "Convert", "Export", "Layout").forEach { tab ->
-            tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
+
+        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xff202d3a.toInt()) }
+        val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(4), dp(8), dp(2)) }
+        tabButtons = mutableMapOf()
+        listOf("Map", "Insert", "Analysis", "Imagery", "Data", "Edit", "View", "Share", "Help").forEach { tab ->
+            val button = TextView(this).apply {
+                text = tab; textSize = 13f; gravity = Gravity.CENTER; setTextColor(uiText)
+                setPadding(dp(13), dp(8), dp(13), dp(8))
+                background = rounded(if (tab == "Map") uiBlue else uiPanel2, dp(7))
+                setOnClickListener { showRibbonTab(tab) }
+                layoutParams = LinearLayout.LayoutParams(-2, dp(36)).apply { setMargins(dp(3), dp(1), dp(3), dp(1)) }
+            }
+            tabButtons[tab] = button; tabs.addView(button)
         }
-        tabStrip.addView(tabs); ribbon.addView(tabStrip)
-        ribbonPanel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(5, 3, 5, 3) }
-        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(ribbonPanel) }, LinearLayout.LayoutParams(-1, 54))
+        tabScroll.addView(tabs); ribbon.addView(tabScroll)
+        ribbonPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(5), dp(2), dp(5), dp(3))
+        }
+        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(ribbonPanel) },
+            LinearLayout.LayoutParams(-1, dp(76)))
         root.addView(ribbon)
 
-        val work = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE) }
-        val sidebar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(9, 8, 8, 5)
-            setBackgroundColor(Color.WHITE)
+        workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(uiBg) }
+        leftPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(7), dp(7), dp(5)); setBackgroundColor(uiPanel)
         }
-        sidebar.addView(TextView(this).apply {
-            text = "Layers"; textSize = 16f; setTextColor(0xff202a25.toInt()); setTypeface(null, 1); setPadding(2, 3, 2, 7)
+        leftPanel.addView(panelHeading("Contents"))
+        leftPanel.addView(TextView(this).apply {
+            text = "Layers"; textSize = 12f; setTextColor(uiMuted); setPadding(dp(2), dp(5), 0, dp(4))
         })
         val quickActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        quickActions.addView(smallButton("Add vector") { openData() })
-        quickActions.addView(smallButton("Add raster") { openData() })
-        quickActions.addView(smallButton("Save project") { saveProject() })
-        sidebar.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(quickActions) })
-        sidebar.addView(CheckBox(this).apply {
-            text = "Show basemap"; textSize = 11f; setTextColor(0xff333333.toInt()); isChecked = true
-            setOnCheckedChangeListener { _, checked -> setBasemap(if (checked) "OpenStreetMap" else "None") }
-        })
-        contents = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(1, 3, 1, 3) }
-        sidebar.addView(ScrollView(this).apply { addView(contents) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        work.addView(sidebar, LinearLayout.LayoutParams(0, -1, 0.28f))
+        quickActions.addView(smallButton("＋ Data") { openData() })
+        quickActions.addView(smallButton("▤ GDB") { openGdbFolder() })
+        leftPanel.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quickActions) })
+        contents = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(3), 0, dp(3)) }
+        leftPanel.addView(ScrollView(this).apply { addView(contents) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        leftPanel.addView(panelHeading("Catalog"))
+        leftPanel.addView(catalogRow("Data Sources") { openData() })
+        leftPanel.addView(catalogRow("Geodatabases") { openGdbFolder() })
+        workspace.addView(leftPanel, LinearLayout.LayoutParams(dp(218), -1))
+        val leftGrip = splitter()
+        workspace.addView(leftGrip, LinearLayout.LayoutParams(dp(6), -1))
 
         val mapFrame = FrameLayout(this)
         mapView = MapView(this)
         mapFrame.addView(mapView, FrameLayout.LayoutParams(-1, -1))
-
-        val zoomPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(5, 5, 5, 5) }
-        zoomPanel.addView(mapControl("+", 34) { map?.animateCamera(CameraUpdateFactory.zoomIn()) })
-        zoomPanel.addView(mapControl("−", 34) { map?.animateCamera(CameraUpdateFactory.zoomOut()) })
-        mapFrame.addView(zoomPanel, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.TOP))
-        mapFrame.addView(mapControl("Draw", 42) { drawMenu() },
-            FrameLayout.LayoutParams(78, 46, Gravity.LEFT or Gravity.TOP).apply { topMargin = 82; leftMargin = 5 })
-        mapFrame.addView(mapControl("My\nplace", 44) { currentLocation() },
-            FrameLayout.LayoutParams(78, 48, Gravity.LEFT or Gravity.TOP).apply { topMargin = 128; leftMargin = 5 })
-
-        val topRight = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(7, 6, 7, 6); setBackgroundColor(0xf5ffffff.toInt()); elevation = 5f
+        val mapControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = rounded(0xdd243545.toInt(), dp(8))
         }
-        val baseBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        baseBox.addView(TextView(this).apply { text = "Basemap"; textSize = 10f; setTextColor(0xff444444.toInt()) })
-        val basemap = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("OpenStreetMap", "Satellite imagery", "None"))
-            setSelection(1)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    setBasemap(listOf("OpenStreetMap", "Satellite imagery", "None")[position])
-                }
-            }
-        }
-        baseBox.addView(basemap, LinearLayout.LayoutParams(150, 38))
-        topRight.addView(baseBox)
-        topRight.addView(smallButton("Map properties ⚙") { mapProperties() })
-        mapFrame.addView(topRight, FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT or Gravity.TOP))
-        mapFrame.addView(mapControl("▧\nSelect", 54) {
-            mode = "Select"; status.text = "Select mode • tap a vector feature to edit it"
-        }, FrameLayout.LayoutParams(78, 56, Gravity.RIGHT or Gravity.TOP).apply { topMargin = 78; rightMargin = 7 })
-
+        mapControls.addView(mapControl("+", 34) { map?.animateCamera(CameraUpdateFactory.zoomIn()) })
+        mapControls.addView(mapControl("−", 34) { map?.animateCamera(CameraUpdateFactory.zoomOut()) })
+        mapFrame.addView(mapControls, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.TOP).apply {
+            leftMargin = dp(7); topMargin = dp(7)
+        })
+        mapFrame.addView(mapControl("⌖", 42) { currentLocation() },
+            FrameLayout.LayoutParams(dp(42), dp(42), Gravity.RIGHT or Gravity.TOP).apply { rightMargin = dp(8); topMargin = dp(8) })
         coordinateReadout = TextView(this).apply {
-            text = "Map coordinates appear here"; textSize = 9f; setTextColor(0xff39433e.toInt())
-            setPadding(8, 4, 8, 4); setBackgroundColor(0xdfffffff.toInt())
+            text = "EPSG:4326  •  Coordinates"; textSize = 10f; setTextColor(0xff31575b.toInt())
+            setPadding(dp(8), dp(5), dp(8), dp(5)); background = rounded(0xe8ffffff.toInt(), dp(6))
         }
-        mapFrame.addView(coordinateReadout, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.BOTTOM).apply { leftMargin = 7; bottomMargin = 6 })
-        work.addView(mapFrame, LinearLayout.LayoutParams(0, -1, 0.72f))
-        root.addView(work, LinearLayout.LayoutParams(-1, 0, 1f))
+        mapFrame.addView(coordinateReadout, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.BOTTOM).apply {
+            leftMargin = dp(8); bottomMargin = dp(8)
+        })
+        workspace.addView(mapFrame, LinearLayout.LayoutParams(0, -1, 1f))
+        val rightGrip = splitter()
+        workspace.addView(rightGrip, LinearLayout.LayoutParams(dp(6), -1))
+        rightPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(7), dp(8), dp(5)); setBackgroundColor(uiPanel)
+        }
+        rightPanel.addView(panelHeading("Geoprocessing"))
+        val search = EditText(this).apply {
+            hint = "Search tools..."; textSize = 13f; setSingleLine(true); setTextColor(uiText); setHintTextColor(uiMuted)
+            setPadding(dp(4), dp(7), dp(4), dp(7)); setBackgroundColor(0xff304354.toInt())
+        }
+        rightPanel.addView(search, LinearLayout.LayoutParams(-1, dp(40)))
+        rightPanel.addView(View(this).apply { setBackgroundColor(0xff526474.toInt()) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        listOf("Raster Analysis" to { rasterToolbox() }, "Vector Analysis" to { analysisMenu() },
+            "Conversion" to { conversionToolbox() }, "Terrain Analysis" to { rasterToolbox() },
+            "Spatial Statistics" to { rasterToolbox() }).forEach { (label, action) -> rightPanel.addView(catalogRow(label, action)) }
+        search.setOnEditorActionListener { _, _, _ ->
+            val q = search.text.toString().trim().lowercase(Locale.ROOT)
+            when {
+                "raster" in q -> rasterToolbox()
+                "convert" in q || "export" in q -> conversionToolbox()
+                "buffer" in q || "clip" in q || "vector" in q -> analysisMenu()
+                else -> message("No matching tool found. Try Raster, Buffer, Clip or Conversion.")
+            }
+            true
+        }
+        workspace.addView(rightPanel, LinearLayout.LayoutParams(dp(226), -1))
+        root.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), 0, dp(9), 0); setBackgroundColor(0xff1b2732.toInt())
+        }
+        bottom.addView(TextView(this).apply {
+            text = "Attribute Table"; textSize = 12f; setTextColor(uiText); setPadding(0, dp(9), 0, dp(9))
+            setOnClickListener { showTable() }
+        }, LinearLayout.LayoutParams(0, dp(34), 1f))
+        listOf("Console" to { message("Console is ready") }, "Log" to { message("No new log entries") },
+            "Results" to { message("No geoprocessing results yet") }).forEach { (label, action) ->
+            bottom.addView(TextView(this).apply {
+                text = label; textSize = 12f; setTextColor(uiText); setPadding(dp(7), dp(8), dp(7), dp(8))
+                setOnClickListener { action() }
+            })
+        }
+        root.addView(bottom)
         status = TextView(this).apply {
-            text = "Ready • Add vector or raster data, or place a marker at My location"
-            textSize = 10f; setTextColor(0xff56615b.toInt()); setPadding(9, 4, 9, 4); setBackgroundColor(Color.WHITE)
+            text = "Ready"; textSize = 10f; setTextColor(uiMuted); setPadding(dp(9), dp(3), dp(9), dp(3))
+            setBackgroundColor(0xff202d3a.toInt())
         }
         root.addView(status)
-        showRibbonTab("Map")
-
         setContentView(root)
+        showRibbonTab("Map")
+        attachPanelResizing(leftGrip, leftPanel, true)
+        attachPanelResizing(rightGrip, rightPanel, false)
 
         mapView.onCreate(savedInstanceState)
         mapView.getMapAsync { m ->
@@ -209,8 +255,8 @@ class MainActivity : Activity() {
                         "DeleteVertex" -> deleteVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
-                        "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
-                        else -> { /* Plain map tap only updates coordinates; Identify is an explicit tool. */ }
+                        "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish sketch" }
+                        else -> { }
                     }
                     true
                 }
@@ -219,42 +265,146 @@ class MainActivity : Activity() {
         refresh()
     }
 
-    private fun headerButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 11f; gravity = Gravity.CENTER; setTextColor(0xff176b4b.toInt())
-        setPadding(10, 8, 10, 8); setBackgroundColor(Color.WHITE); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 38).apply { setMargins(4, 4, 0, 4) }
+    private fun rounded(color: Int, radius: Int): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat() }
+
+    private fun headerIcon(symbol: String, action: () -> Unit) = TextView(this).apply {
+        text = symbol; textSize = 20f; gravity = Gravity.CENTER; setTextColor(uiText)
+        setPadding(dp(5), 0, dp(5), 0); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(dp(30), dp(40))
+    }
+
+    private fun panelHeading(label: String) = TextView(this).apply {
+        text = label; textSize = 14f; setTypeface(null, 1); setTextColor(uiText)
+        setPadding(0, dp(5), 0, dp(8))
+    }
+
+    private fun catalogRow(label: String, action: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 13f; setTextColor(uiText); setPadding(dp(2), dp(7), dp(2), dp(7))
+        setOnClickListener { action() }
+    }
+
+    private fun splitter() = View(this).apply { setBackgroundColor(0xff405363.toInt()); isClickable = true }
+
+    private fun attachPanelResizing(grip: View, panel: LinearLayout, left: Boolean) {
+        var lastX = 0f
+        grip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { lastX = event.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - lastX
+                    lastX = event.rawX
+                    val lp = panel.layoutParams as LinearLayout.LayoutParams
+                    lp.width = (lp.width + if (left) dx.toInt() else -dx.toInt()).coerceIn(dp(135), dp(390))
+                    lp.weight = 0f
+                    panel.layoutParams = lp
+                    workspace.requestLayout()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
     }
 
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff244b38.toInt())
-        minWidth = 76; minHeight = 42; setPadding(10, 7, 10, 7)
-        setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 44).apply { setMargins(3, 2, 3, 2) }
+        text = label; textSize = 11f; gravity = Gravity.CENTER; setTextColor(uiText)
+        minWidth = dp(58); minHeight = dp(34); setPadding(dp(7), dp(5), dp(7), dp(5))
+        background = rounded(uiPanel2, dp(5)); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2, dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff26352d.toInt())
-        minWidth = 60; setPadding(5, 4, 5, 4)
-        setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(60, height).apply { setMargins(2, 2, 2, 2) }
+        text = label; textSize = 18f; gravity = Gravity.CENTER; setTextColor(uiText)
+        minWidth = dp(36); setPadding(dp(4), dp(3), dp(4), dp(3))
+        background = rounded(0xdd243545.toInt(), dp(5)); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(height)).apply { setMargins(dp(1), dp(1), dp(1), dp(1)) }
+    }
+
+    private fun ribbonTool(symbol: String, label: String, action: () -> Unit) {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(7), dp(3), dp(7), dp(2))
+            background = rounded(0x00202d3a, dp(4)); setOnClickListener { action() }
+            layoutParams = LinearLayout.LayoutParams(-2, dp(69)).apply { setMargins(dp(2), 0, dp(2), 0) }
+        }
+        item.addView(TextView(this).apply {
+            text = symbol; textSize = 23f; gravity = Gravity.CENTER
+            setTextColor(if (symbol in listOf("＋", "✚", "⬡")) 0xff62c58a.toInt() else 0xffd8e5ef.toInt())
+        }, LinearLayout.LayoutParams(-1, dp(38)))
+        item.addView(TextView(this).apply { text = label; textSize = 10f; gravity = Gravity.CENTER; setTextColor(uiText); maxLines = 1 })
+        ribbonPanel.addView(item)
     }
 
     private fun showRibbonTab(tab: String) {
         if (!::ribbonPanel.isInitialized) return
+        activeRibbonTab = tab
+        tabButtons.forEach { (name, button) -> button.background = rounded(if (name == tab) uiBlue else uiPanel2, dp(7)) }
         ribbonPanel.removeAllViews()
-        val tools: List<Pair<String, () -> Unit>> = when (tab) {
-            "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
-            "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
-            "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("DragFeature", "Drag the selected feature on the map to move it") }, "Edit vertices" to { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }, "Move vertex (tap)" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Add vertex" to { if (hasSelectedFeature()) { mode = "AddVertex"; status.text = "Tap a line segment or polygon boundary to add a vertex" } }, "Delete vertex" to { if (hasSelectedFeature()) { mode = "DeleteVertex"; status.text = "Tap a vertex to delete it" } }, "Resize / scale" to { scaleSelectedFeature() }, "Resize by dragging" to { beginMapEdit("DragResize", "Drag the selected feature inward or outward to resize it") }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
-            "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject vector" to { reproject() })
-            "Raster" -> listOf("Raster toolbox" to { rasterToolbox() })
-            "Convert" -> listOf("Conversion toolbox" to { conversionToolbox() })
-            "Export" -> listOf("Export Shapefile" to { exportVector("Shapefile") }, "Export FileGDB feature class" to { exportVector("FileGDB") }, "Export GeoJSON" to { saveGeoJson() }, "Export KML" to { saveKml() })
-            "Layout" -> listOf("Open layout" to { showLayout() })
-            else -> emptyList()
+        val tools: List<Triple<String, String, () -> Unit>> = when (tab) {
+            "Map" -> listOf(
+                Triple("➤", "Select") { mode = "Select"; status.text = "Tap a feature to select it" },
+                Triple("✥", "Explore") { mode = null; status.text = "Explore map" },
+                Triple("＋", "Zoom In") { map?.animateCamera(CameraUpdateFactory.zoomIn()) },
+                Triple("－", "Zoom Out") { map?.animateCamera(CameraUpdateFactory.zoomOut()) },
+                Triple("✋", "Pan") { mode = null; status.text = "Pan map by dragging" },
+                Triple("◎", "Full Extent") { map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(23.81, 90.41), 6.0)) },
+                Triple("⌁", "Measure") { message("Measure tool will be added in a later update") },
+                Triple("ⓘ", "Identify") { mode = "Identify"; status.text = "Tap a feature to identify" },
+                Triple("＋", "Add Data") { openData() }
+            )
+            "Insert" -> listOf(
+                Triple("▣", "New Map") { message("Map view is already open") }, Triple("▤", "Layout") { showLayout() },
+                Triple("T", "Text") { message("Add text in Layout view") }, Triple("▧", "Picture") { message("Add picture in Layout view") },
+                Triple("↗", "Arrow") { message("Add arrow in Layout view") }, Triple("↔", "Scale Bar") { showLayout() },
+                Triple("▥", "Chart") { message("Chart insertion is not yet available") }, Triple("▦", "Table") { showTable() }
+            )
+            "Analysis" -> listOf(
+                Triple("⬡", "Buffer") { buffer() }, Triple("▱", "Clip") { clip() }, Triple("⊗", "Intersect") { analysisMenu() },
+                Triple("∪", "Union") { analysisMenu() }, Triple("⛓", "Spatial Join") { analysisMenu() },
+                Triple("◈", "Dissolve") { analysisMenu() }, Triple("Σ", "Proximity") { analysisMenu() },
+                Triple("▤", "Statistics") { rasterToolbox() }, Triple("⌄", "More") { analysisMenu() }
+            )
+            "Imagery" -> listOf(
+                Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
+                Triple("◉", "NDVI") { rasterToolbox() }, Triple("✣", "Combination") { rasterToolbox() },
+                Triple("▦", "Classification") { rasterToolbox() }, Triple("☼", "Enhancement") { rasterToolbox() },
+                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("⌄", "More") { rasterToolbox() }
+            )
+            "Data" -> listOf(
+                Triple("＋", "Add Data") { openData() }, Triple("▰", "Add Folder") { openGdbFolder() },
+                Triple("▤", "Geodatabase") { openGdbFolder() }, Triple("⇧", "Export") { conversionToolbox() },
+                Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
+                Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
+            )
+            "Edit" -> listOf(
+                Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
+                Triple("✥", "Move") { beginMapEdit("DragFeature", "Drag selected feature to move") },
+                Triple("⟳", "Rotate") { message("Rotate tool is not yet available") },
+                Triple("⛶", "Scale") { scaleSelectedFeature() }, Triple("／", "Split") { message("Split tool is not yet available") },
+                Triple("⋈", "Merge") { merge() }, Triple("✕", "Delete") { deleteSelectedFeature() },
+                Triple("▦", "Attributes") { editSelectedFeature() },
+                Triple("⌄", "More") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }
+            )
+            "View" -> listOf(
+                Triple("☷", "Contents") { leftPanel.visibility = View.VISIBLE }, Triple("▱", "Catalog") { openGdbFolder() },
+                Triple("⚙", "Geoprocessing") { rightPanel.visibility = View.VISIBLE }, Triple("▦", "Table") { showTable() },
+                Triple("▤", "Layout") { showLayout() }, Triple("◉", "Basemap") { mapMenu() },
+                Triple("◎", "Coordinate System") { mapProperties() }
+            )
+            "Share" -> listOf(
+                Triple("⇧", "Export Map") { showLayout() }, Triple("▤", "Export Layout") { showLayout() },
+                Triple("⇧", "Export Data") { conversionToolbox() }, Triple("▣", "Package Project") { saveProject() },
+                Triple("◎", "Share Map") { message("Web map sharing is not yet available") },
+                Triple("◉", "Web Map") { message("Web map publishing is not yet available") },
+                Triple("▤", "Print") { showLayout() }
+            )
+            else -> listOf(
+                Triple("ⓘ", "About aGIS") { message("aGIS • Android GIS workspace with GDAL, NumPy and Rasterio") },
+                Triple("⚙", "GDAL Status") { message(GdalEngine.status()) },
+                Triple("⌘", "Python Status") { message(PythonEngine.numpyStatus(this)) }
+            )
         }
-        tools.forEach { (label, action) -> ribbonPanel.addView(smallButton(label, action)) }
+        tools.forEach { (symbol, label, action) -> ribbonTool(symbol, label, action) }
         status.text = "$tab tools"
     }
     private fun menu(title: String, items: List<String>, action: (Int) -> Unit) {
