@@ -370,7 +370,7 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
     private fun utmForward(lonDeg: Double, latDeg: Double, zone: Int): Pair<Double, Double> {
         val a = 6378137.0; val ecc = 0.00669438; val k0 = 0.9996
         val lat = Math.toRadians(latDeg); val lon = Math.toRadians(lonDeg)
-        val lon0 = Math.toRadians((zone - 1) * 6 - 180 + 3)
+        val lon0 = Math.toRadians(((zone - 1) * 6 - 180 + 3).toDouble())
         val ep2 = ecc / (1.0 - ecc)
         val n = a / kotlin.math.sqrt(1.0 - ecc * kotlin.math.sin(lat).pow(2))
         val t = kotlin.math.tan(lat).pow(2); val c = ep2 * kotlin.math.cos(lat).pow(2)
@@ -404,7 +404,7 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
         val r1 = a*(1-ecc) / (1-ecc*kotlin.math.sin(fp).pow(2)).pow(1.5)
         val d = x/(n1*k0)
         val lat = fp - (n1*kotlin.math.tan(fp)/r1) * (d*d/2 - (5+3*t1+10*c1-4*c1*c1-9*ep2)*d.pow(4)/24 + (61+90*t1+298*c1+45*t1*t1-252*ep2-3*c1*c1)*d.pow(6)/720)
-        val lon0 = Math.toRadians((zone - 1)*6 - 180 + 3)
+        val lon0 = Math.toRadians(((zone - 1)*6 - 180 + 3).toDouble())
         val lon = lon0 + (d - (1+2*t1+c1)*d.pow(3)/6 + (5-2*c1+28*t1-3*c1*c1+8*ep2+24*t1*t1)*d.pow(5)/120)/kotlin.math.cos(fp)
         return Math.toDegrees(lon) to Math.toDegrees(lat)
     }
