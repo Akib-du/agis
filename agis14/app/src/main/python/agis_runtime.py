@@ -248,16 +248,32 @@ def raster_resample(input_path, output_path, scale):
 
 
 def raster_statistics(input_path):
+    """Calculate reliable per-band statistics, excluding NoData and non-finite cells."""
     import rasterio
+    result = []
     with rasterio.open(input_path) as src:
-        result = []
         for i in range(1, src.count + 1):
-            a = src.read(i, masked=True)
-            result.append({"band": i, "min": float(a.min()), "max": float(a.max()),
-                           "mean": float(a.mean()), "std": float(a.std()),
-                           "width": src.width, "height": src.height,
-                           "crs": str(src.crs), "nodata": src.nodata})
-        return result
+            band = src.read(i, masked=True)
+            values = np.asarray(band.compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                stats = {
+                    "band": i, "min": float(values.min()), "max": float(values.max()),
+                    "mean": float(values.mean()), "std": float(values.std()),
+                    "valid_pixels": int(values.size),
+                }
+            else:
+                stats = {
+                    "band": i, "min": None, "max": None, "mean": None,
+                    "std": None, "valid_pixels": 0,
+                }
+            stats.update({
+                "width": int(src.width), "height": int(src.height),
+                "crs": str(src.crs) if src.crs else None,
+                "nodata": src.nodata,
+            })
+            result.append(stats)
+    return result
 
 
 def raster_convert(input_path, output_path, driver):
