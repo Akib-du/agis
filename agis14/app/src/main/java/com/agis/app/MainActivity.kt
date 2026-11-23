@@ -120,8 +120,11 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private var pendingExternalRaster: Uri? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingExternalRaster = if (intent?.action == Intent.ACTION_SEND) intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) else null
         MapLibre.getInstance(this)
         GdalEngine.initialize(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(uiBg) }
@@ -315,6 +318,7 @@ class MainActivity : Activity() {
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
+                importSharedRasterIfPending()
                 mapView.setOnTouchListener { _, event -> handleMapDrawingTouch(event) || handleMapEditTouch(event) }
                 m.addOnMapClickListener { p ->
                     coordinateReadout.text = String.format(Locale.US, "%.5f, %.5f", p.latitude, p.longitude)
@@ -1224,6 +1228,21 @@ class MainActivity : Activity() {
     private fun addImportedVector(layer: GisLayer) {
         layers.add(layer); active = layers.lastIndex; render(); refresh()
         status.text = "Added vector layer ${layer.name} • ${layer.features.size} features"
+    }
+
+
+    private fun importSharedRasterIfPending() {
+        val uri = pendingExternalRaster ?: return
+        pendingExternalRaster = null
+        try {
+            val file = File(cacheDir, "OpenTopography_DEM_${System.currentTimeMillis()}.tif")
+            contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                ?: throw IllegalStateException("Could not open the shared GeoTIFF.")
+            importRaster(file, "OpenTopography DEM")
+            status.text = "OpenTopography DEM received and added to Contents"
+        } catch (e: Exception) {
+            message("Could not import shared DEM: ${e.message}")
+        }
     }
 
     private fun importRaster(file: File, displayName: String) {
