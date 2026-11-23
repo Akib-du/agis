@@ -434,6 +434,131 @@ class MainActivity : Activity() {
         }, saveCode)
     }
 
+
+    private fun hasSelectedFeature(): Boolean {
+        val ok = selectedLayer in layers.indices && selectedFeature in layers[selectedLayer].features.indices
+        if (!ok) message("Select a feature on the map first")
+        return ok
+    }
+    private fun selectedFeatureModel(): GisFeature? = layers.getOrNull(selectedLayer)?.features?.getOrNull(selectedFeature)
+
+    private fun moveSelectedFeatureAt(point: LatLng) {
+        val feature = selectedFeatureModel() ?: return
+        val origin = pendingMapPoint
+        if (origin == null) { pendingMapPoint = point; status.text = "Move origin set • tap destination"; return }
+        val moved = feature.geometry.copy()
+        moved.apply(org.locationtech.jts.geom.CoordinateFilter { c -> c.x += point.longitude-origin.longitude; c.y += point.latitude-origin.latitude })
+        moved.geometryChanged(); feature.geometry = moved
+        pendingMapPoint = null; mode = null; render(); status.text = "Feature moved"
+    }
+
+    private fun pickVertexAt(point: LatLng) {
+        val g = selectedFeatureModel()?.geometry ?: return
+        val q = Coordinate(point.longitude, point.latitude)
+        val coords = g.coordinates
+        if (coords.isEmpty()) return
+        val i = coords.indices.minByOrNull { coords[it].distance(q) } ?: return
+        val tol = (0.00015 * 2.0.pow(12.0-(map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00002,0.01)
+        if (coords[i].distance(q)>tol) { status.text="No vertex nearby • zoom in"; return }
+        pendingVertexIndex=i; mode="MoveVertexPlace"; status.text="Vertex selected • tap new position"
+    }
+
+    private fun placePickedVertexAt(point: LatLng) {
+        val feature=selectedFeatureModel() ?: return
+        val updated=feature.geometry.copy(); var i=0
+        updated.apply(org.locationtech.jts.geom.CoordinateFilter { c -> if(i==pendingVertexIndex){c.x=point.longitude;c.y=point.latitude};i++ })
+        updated.geometryChanged();feature.geometry=updated
+        pendingVertexIndex=-1;mode=null;render();status.text="Vertex moved"
+    }
+
+    private fun scaleSelectedFeature() {
+        val feature=selectedFeatureModel()
+        if(feature==null){message("Select a feature on the map first");return}
+        val input=EditText(this).apply{setText("1.25");hint="Scale factor (>0)";inputType=8194}
+        AlertDialog.Builder(this).setTitle("Resize selected feature").setMessage("Scale around centroid; 1.0 keeps the size.")
+            .setView(input).setPositiveButton("Apply"){_,_->
+                val factor=input.text.toString().toDoubleOrNull()
+                if(factor==null||factor<=0){message("Enter a positive factor");return@setPositiveButton}
+                val center=feature.geometry.centroid.coordinate
+                val g=feature.geometry.copy()
+                g.apply(org.locationtech.jts.geom.CoordinateFilter{c->c.x=center.x+(c.x-center.x)*factor;c.y=center.y+(c.y-center.y)*factor})
+                g.geometryChanged();feature.geometry=g;render();status.text="Feature resized ×$factor"
+            }.setNegativeButton("Cancel",null).show()
+    }
+
+    private fun beginVectorExport(format:String) {
+        if(layers.isEmpty()){message("Load or create a vector layer first");return}
+        if(!GdalEngine.available){message(GdalEngine.status());return}
+        exportFormat=format
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),exportTreeCode)
+    }
+
+    private fun exportVectorToTree(uri:Uri) {
+        val layer=layers[active]
+        val dir=File(cacheDir,"vector_export_${System.currentTimeMillis()}").apply{mkdirs()}
+        val input=File(dir,"source.geojson").apply{writeText(GeoJson.encode(layer))}
+        val output=if(exportFormat=="FileGDB")File(dir,"${layer.name}.gdb") else File(dir,"${layer.name}.shp")
+        try {
+            val result=GdalEngine.convertVector(input.absolutePath,output.absolutePath,exportFormat,layer.name)
+            val root=androidx.documentfile.provider.DocumentFile.fromTreeUri(this,uri)?:error("Cannot access destination")
+            val folderName=if(exportFormat=="FileGDB")output.name else "${layer.name}_Shapefile"
+            val dest=root.createDirectory(folderName)?:error("Cannot create destination folder")
+            val files=if(exportFormat=="FileGDB")output.walkTopDown().filter{it.isFile}.toList()
+                else dir.listFiles()?.filter{it.isFile&&it.extension.lowercase() in listOf("shp","shx","dbf","prj","cpg")}?:emptyList()
+            if(files.isEmpty())error("GDAL produced no output files")
+            files.forEach{file->
+                val child=dest.createFile("application/octet-stream",file.name)?:error("Cannot create ${file.name}")
+                contentResolver.openOutputStream(child.uri)?.use{out->file.inputStream().use{it.copyTo(out)}}?:error("Cannot write ${file.name}")
+            }
+            status.text="${exportFormat} export complete";message("${exportFormat} export complete.\n${result}")
+        }catch(e:Exception){message("Vector export failed: ${e.message}")}
+    }
+
+    private fun rasterInput():String? {
+        val path=rasters.firstOrNull()?.sourcePath
+        if(path.isNullOrBlank()){message("Reload the raster to enable processing tools");return null}
+        return path
+    }
+    private fun rasterStatistics(){
+        val path=rasterInput()?:return
+        Thread{val result=runCatching{GdalEngine.rasterTool(path,"","stats","")}.getOrElse{"Raster stats failed: ${it.message}"}
+            runOnUiThread{message(result)}}.start()
+    }
+    private fun convertRasterFormat(driver:String=""){
+        val path=rasterInput()?:return
+        val drivers=listOf("GTiff","PNG","JPEG","ENVI")
+        val run:(String)->Unit={fmt->
+            val ext=when(fmt){"GTiff"->"tif";"JPEG"->"jpg";"ENVI"->"dat";else->"png"}
+            val out=File(cacheDir,"raster_export_${System.currentTimeMillis()}.$ext")
+            Thread{
+                val result=runCatching{GdalEngine.rasterTool(path,out.absolutePath,"convert",fmt)}.getOrElse{"Raster conversion failed: ${it.message}"}
+                runOnUiThread{
+                    if(result.startsWith("ERROR:"))message(result) else {
+                        pendingRasterExport=out
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*";putExtra(Intent.EXTRA_TITLE,out.name)},27)
+                    }
+                }
+            }.start()
+        }
+        if(driver.isNotBlank())run(driver) else menu("Raster output format",drivers){run(drivers[it])}
+    }
+    private fun rasterTranslate(op:String){
+        val path=rasterInput()?:return
+        val labels=if(op=="clip")listOf("ULX","ULY","LRX","LRY") else listOf("Width px","Height px","Resampling")
+        val fields=labels.mapIndexed{idx,label->EditText(this).apply{hint=label;if(op=="resample")setText(if(idx<2)"1024" else "bilinear")}}
+        val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(14,4,14,4);fields.forEach{addView(it)}}
+        AlertDialog.Builder(this).setTitle(if(op=="clip")"Clip raster by extent" else "Resample raster").setView(panel)
+            .setPositiveButton("Run"){_,_->
+                if(fields.any{it.text.isBlank()}){message("Complete all parameters");return@setPositiveButton}
+                val params=fields.joinToString(","){it.text.toString().trim()}
+                val out=File(cacheDir,"raster_${op}_${System.currentTimeMillis()}.tif")
+                Thread{
+                    val result=runCatching{GdalEngine.rasterTool(path,out.absolutePath,op,params)}.getOrElse{"Raster processing failed: ${it.message}"}
+                    runOnUiThread{message(if(result.startsWith("ERROR:"))result else "Output created: ${out.absolutePath}\n${result}")}
+                }.start()
+            }.setNegativeButton("Cancel",null).show()
+    }
+
     private fun saveKml() {
         if (layers.isEmpty()) return
         pendingDocument = buildString {
