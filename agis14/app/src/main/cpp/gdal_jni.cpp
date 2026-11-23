@@ -280,11 +280,17 @@ Java_com_agis_app_GdalEngine_nativeConvertVector(JNIEnv* env, jobject,
     CPLErrorReset();
     GDALDataset* source = static_cast<GDALDataset*>(GDALOpenEx(input.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
     if (!source) return env->NewStringUTF(("ERROR: Cannot open input vector: " + std::string(CPLGetLastErrorMsg())).c_str());
-    GDALDriver* driver = GetGDALDriverManager()->GetDriverByName(driverName.c_str());
+    std::string actualDriver = driverName;
+    GDALDriver* driver = GetGDALDriverManager()->GetDriverByName(actualDriver.c_str());
+    if (!driver && driverName == "FileGDB") {
+        actualDriver = "OpenFileGDB";
+        driver = GetGDALDriverManager()->GetDriverByName(actualDriver.c_str());
+    }
     if (!driver) { GDALClose(source); return env->NewStringUTF(("ERROR: GDAL driver unavailable: " + driverName).c_str()); }
-    if (!driver->GetMetadataItem(GDAL_DCAP_CREATE)) {
+    const char* canCreate = driver->GetMetadataItem(GDAL_DCAP_CREATE);
+    if (!canCreate || !CPLTestBool(canCreate)) {
         GDALClose(source);
-        return env->NewStringUTF(("ERROR: " + driverName + " driver does not support dataset creation.").c_str());
+        return env->NewStringUTF(("ERROR: " + actualDriver + " driver is read-only in this GDAL build; FileGDB export is unavailable.").c_str());
     }
     GDALDataset* destination = driver->Create(output.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
     if (!destination) {
@@ -306,7 +312,7 @@ Java_com_agis_app_GdalEngine_nativeConvertVector(JNIEnv* env, jobject,
     GDALClose(destination); GDALClose(source);
     if (copied == 0) return env->NewStringUTF("ERROR: No vector layers were exported.");
     std::ostringstream result;
-    result << "Exported " << copied << " layer(s) using " << driverName << " to " << output;
+    result << "Exported " << copied << " layer(s) using " << actualDriver << " to " << output;
     return env->NewStringUTF(result.str().c_str());
 }
 
