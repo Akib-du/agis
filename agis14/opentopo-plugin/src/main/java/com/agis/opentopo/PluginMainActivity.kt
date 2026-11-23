@@ -150,7 +150,12 @@ class PluginMainActivity : Activity() {
                     }
                 } }
                 connection.disconnect()
-                if (file.length() < 1024 || !file.inputStream().use { it.readNBytes(4) }.let { it.size == 4 && it[0] == 0x49.toByte() && it[1] == 0x49.toByte() || it.size == 4 && it[0] == 0x4d.toByte() && it[1] == 0x4d.toByte() }) {
+                val signature = ByteArray(4)
+                val signatureLength = file.inputStream().use { it.read(signature) }
+                val validTiff = signatureLength == 4 &&
+                    ((signature[0] == 0x49.toByte() && signature[1] == 0x49.toByte() && signature[2] == 0x2a.toByte() && signature[3] == 0x00.toByte()) ||
+                     (signature[0] == 0x4d.toByte() && signature[1] == 0x4d.toByte() && signature[2] == 0x00.toByte() && signature[3] == 0x2a.toByte()))
+                if (file.length() < 1024 || !validTiff) {
                     file.delete()
                     throw IllegalStateException("The response is not a valid TIFF file. Check the API key, DEM type and requested area.")
                 }
