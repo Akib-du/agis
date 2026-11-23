@@ -61,11 +61,12 @@ jobs:
 
           path = Path(android.__file__)
           source = path.read_text()
-          anchor = '    android_env["PKG_CONFIG_RELOCATE_PATHS"] = "1"\\n'
+          nl = chr(10)
+          anchor = '    android_env["PKG_CONFIG_RELOCATE_PATHS"] = "1"' + nl
           if source.count(anchor) != 1:
               raise SystemExit("Could not locate cibuildwheel Android environment hook")
 
-          addition = "\\n".join([
+          addition = nl.join([
               "    # Android extension modules must explicitly link against libpython.",
               "    python_lib = f\"libpython{config.version}.so\"",
               "    python_lib_path = python_dir / \"prefix\" / \"lib\" / python_lib",
@@ -74,7 +75,7 @@ jobs:
               "    if \"LDFLAGS\" not in android_env:",
               "        raise RuntimeError(\"Android environment did not define LDFLAGS\")",
               "    android_env[\"LDFLAGS\"] += f\" -lpython{config.version}\"",
-          ]) + "\\n"
+          ]) + nl
           source = source.replace(anchor, anchor + addition, 1)
           path.write_text(source)
           print(f"Patched {path}")
