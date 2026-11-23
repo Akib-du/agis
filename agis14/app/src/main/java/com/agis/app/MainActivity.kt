@@ -1489,7 +1489,7 @@ class MainActivity : Activity() {
                     }
                     heading("SOURCE RASTER")
                     panel.addView(TextView(this).apply {
-                        text = "\${raster.name}\nMinimum: \${"%.6f".format(Locale.US, min)}   Maximum: \${"%.6f".format(Locale.US, max)}"
+                        text = String.format(Locale.US, "%s\\nMinimum: %.6f   Maximum: %.6f", raster.name, min, max)
                         textSize = 12f; setTextColor(uiText); setPadding(0, dp(3), 0, dp(4))
                     })
                     heading("HISTOGRAM • 20 BINS")
@@ -1534,7 +1534,7 @@ class MainActivity : Activity() {
                             classCount.isEnabled = true
                         }
                     }
-                    val dialog = AlertDialog.Builder(this).setTitle("Raster Reclassify • \${raster.name}")
+                    val dialog = AlertDialog.Builder(this).setTitle("Raster Reclassify • " + raster.name)
                         .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Cancel", null)
                         .setPositiveButton("Run", null).create()
                     dialog.setOnShowListener {
@@ -1553,15 +1553,15 @@ class MainActivity : Activity() {
                             }
                             dialog.dismiss()
                             val safe = raster.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Raster" }
-                            runRasterJob("\${safe}_Reclassified", "tif") { output ->
+                            runRasterJob(safe + "_Reclassified", "tif") { output ->
                                 PythonEngine.rasterReclassify(this, raster.sourcePath, output.absolutePath, mode, count ?: 0, manualBreaks)
                             }
                         }
                     }
                     dialog.show()
-                    status.text = "Histogram ready • \${data.optInt("valid_pixels")} valid pixels"
+                    status.text = "Histogram ready • " + data.optInt("valid_pixels") + " valid pixels"
                 } catch (e: Exception) {
-                    message("Could not display histogram:\n\${e.message}")
+                    message("Could not display histogram:\\n" + e.message)
                     status.text = "Histogram display failed"
                 }
             }
