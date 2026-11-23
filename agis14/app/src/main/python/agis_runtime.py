@@ -118,35 +118,88 @@ def rasterio_metadata(path):
 
 # ---- aGIS processing toolbox -------------------------------------------------
 def raster_calculator(input_path, expression, output_path):
-    """Evaluate a restricted NumPy expression on band 1 and write a GeoTIFF."""
-    import ast
-    import rasterio
-    from rasterio.windows import Window
+    """Backward-compatible single-input wrapper for the multi-raster calculator."""
+    import json
+    return raster_calculator_multi(json.dumps({"A": input_path}), expression, output_path)
 
-    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult,
-               ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.Constant,
-               ast.Name, ast.Load, ast.Compare, ast.Gt, ast.GtE, ast.Lt, ast.LtE,
-               ast.Eq, ast.NotEq, ast.BitAnd, ast.BitOr)
+
+def raster_calculator_multi(inputs_json, expression, output_path):
+    """Evaluate a safe map-algebra expression over aligned raster inputs A..H."""
+    import ast
+    import json
+    from contextlib import ExitStack
+    import rasterio
+
+    inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
+    if not inputs:
+        raise ValueError("Select at least one input raster (A, B, C...).")
+    allowed_bands = set("ABCDEFGH")
+    if any(key not in allowed_bands for key in inputs):
+        raise ValueError("Raster variables must be named A through H.")
+    if "A" not in inputs:
+        raise ValueError("Input raster A is required.")
+
+    functions = {
+        "sqrt": np.sqrt, "log": np.log, "log10": np.log10, "exp": np.exp,
+        "abs": np.abs, "sin": np.sin, "cos": np.cos, "tan": np.tan,
+        "arcsin": np.arcsin, "arccos": np.arccos, "arctan": np.arctan,
+        "power": np.power, "minimum": np.minimum, "maximum": np.maximum,
+        "where": np.where, "Con": np.where, "clip": np.clip,
+        "IsNull": np.isnan, "isnull": np.isnan,
+        "floor": np.floor, "ceil": np.ceil, "round": np.round,
+        "sign": np.sign, "sinh": np.sinh, "cosh": np.cosh,
+    }
+    operators = (
+        ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult,
+        ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.Not, ast.Invert,
+        ast.BitAnd, ast.BitOr, ast.And, ast.Or, ast.Compare, ast.Gt, ast.GtE,
+        ast.Lt, ast.LtE, ast.Eq, ast.NotEq, ast.Call, ast.Name, ast.Load,
+        ast.Constant, ast.IfExp,
+    )
     tree = ast.parse(expression.replace("^", "**"), mode="eval")
     for node in ast.walk(tree):
-        if not isinstance(node, allowed) or (isinstance(node, ast.Name) and node.id != "A"):
-            raise ValueError("Use only band A, numbers, + - * / ** and comparison operators")
-    code = compile(tree, "<raster-expression>", "eval")
-    with rasterio.open(input_path) as src:
-        profile = src.profile.copy()
-        profile.update(driver="GTiff", count=1, dtype="float32", compress="deflate")
+        if not isinstance(node, operators):
+            raise ValueError("Unsupported syntax. Use raster variables, arithmetic, comparisons and listed functions.")
+        if isinstance(node, ast.Name) and node.id not in set(inputs) | set(functions):
+            raise ValueError("Unknown raster/function name: " + node.id)
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in functions:
+                raise ValueError("Only listed raster calculator functions are allowed.")
+            if node.keywords:
+                raise ValueError("Use positional function arguments only.")
+    code = compile(tree, "<aGIS-raster-calculator>", "eval")
+
+    with ExitStack() as stack:
+        datasets = {key: stack.enter_context(rasterio.open(path)) for key, path in inputs.items()}
+        ref = datasets["A"]
+        for key, ds in datasets.items():
+            if (ds.width != ref.width or ds.height != ref.height or
+                    ds.transform != ref.transform or ds.crs != ref.crs):
+                raise ValueError(
+                    "Raster " + key + " is not aligned with A. Match CRS, cell size, extent and pixel alignment first."
+                )
+            if ds.count < 1:
+                raise ValueError("Raster " + key + " has no bands.")
+        profile = ref.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="float32", nodata=float("nan"),
+                       compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
-            for _, window in src.block_windows(1):
-                a = src.read(1, window=window).astype("float32")
-                result = eval(code, {"__builtins__": {}}, {"A": a, "np": np})
+            for _, window in ref.block_windows(1):
+                arrays = {
+                    key: ds.read(1, window=window, masked=True).filled(np.nan).astype("float32")
+                    for key, ds in datasets.items()
+                }
+                namespace = dict(arrays)
+                namespace.update(functions)
+                with np.errstate(all="ignore"):
+                    result = eval(code, {"__builtins__": {}}, namespace)
                 result = np.asarray(result, dtype="float32")
                 if result.ndim == 0:
-                    result = np.full(a.shape, result, dtype="float32")
-                if result.shape != a.shape:
-                    raise ValueError("Expression output shape does not match input raster")
+                    result = np.full((int(window.height), int(window.width)), result, dtype="float32")
+                if result.shape != (int(window.height), int(window.width)):
+                    raise ValueError("Expression output shape does not match the input raster grid.")
                 dst.write(result, 1, window=window)
     return output_path
-
 
 def raster_reproject(input_path, output_path, target_crs):
     import rasterio
