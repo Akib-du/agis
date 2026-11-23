@@ -122,9 +122,20 @@ object PythonEngine {
             .callAttr("raster_calculator_multi", inputsJson, expression, output, resampling).toString()
     }
 
-    fun executePython(context: Context, code: String): String {
+    fun setPythonLayers(context: Context, layersJson: String) {
         start(context)
-        return Python.getInstance().getModule("agis_runtime")
-            .callAttr("execute_python", code).toString()
+        Python.getInstance().getModule("agis_runtime")
+            .callAttr("set_layer_registry", layersJson)
+    }
+
+    data class PythonRunResult(val output: String, val plotPath: String?)
+
+    fun executePython(context: Context, code: String): PythonRunResult {
+        start(context)
+        val module = Python.getInstance().getModule("agis_runtime")
+        val output = module.callAttr("execute_python", code).toString()
+        val plot = module.callAttr("consume_last_plot_path").toString()
+            .takeUnless { it.isBlank() || it == "None" }
+        return PythonRunResult(output, plot)
     }
 }
