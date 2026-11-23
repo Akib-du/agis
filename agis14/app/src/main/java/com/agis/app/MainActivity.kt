@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.PointF
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -17,6 +18,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.*
 import androidx.core.app.ActivityCompat
@@ -64,6 +66,11 @@ class MainActivity : Activity() {
     private var pendingDocument: String? = null
     private var selectedLayer = -1
     private var selectedFeature = -1
+    private var selectedHandleIndex = -1
+    private var dragStart: LatLng? = null
+    private var dragOriginal: Geometry? = null
+    private var dragStartDistance = 1.0
+    private var pendingExportFile: File? = null
     private var pendingSketchType: String? = null
     private val openCode = 20
     private val saveCode = 21
@@ -71,6 +78,7 @@ class MainActivity : Activity() {
     private val projectOpenCode = 23
     private val projectSaveCode = 24
     private val gdbCode = 25
+    private val exportCode = 26
     private val locationPermissionCode = 77
     private val blankStyle = """{"version":8,"name":"aGIS Blank","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#e9efed"}}]}"""
 
@@ -95,7 +103,7 @@ class MainActivity : Activity() {
         val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
         val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
-        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Layout").forEach { tab ->
+        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Raster", "Convert", "Layout").forEach { tab ->
             tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
         }
         tabStrip.addView(tabs); ribbon.addView(tabStrip)
@@ -186,6 +194,7 @@ class MainActivity : Activity() {
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
+                mapView.setOnTouchListener { _, event -> handleEditTouch(event) }
                 m.addOnMapClickListener { p ->
                     coordinateReadout.text = String.format(Locale.US, "%.5f, %.5f", p.latitude, p.longitude)
                     when (mode) {
@@ -230,8 +239,30 @@ class MainActivity : Activity() {
             "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
             "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
             "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Create feature class" to { createLayer() }, "Add field" to { addField() }, "Edit selected" to { editSelectedFeature() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Edit" -> listOf(
+                "Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" },
+                "Edit attributes" to { editSelectedFeature() },
+                "Edit vertices" to { requireSelectionForEdit("Vertex Edit") },
+                "Move feature" to { requireSelectionForEdit("Move Feature") },
+                "Resize feature" to { requireSelectionForEdit("Resize Feature") },
+                "Add field" to { addField() },
+                "Delete selected" to { deleteSelectedFeature() },
+                "Create feature class" to { createLayer() },
+                "Finish sketch" to { finishSketch() })
             "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject" to { reproject() })
+            "Raster" -> listOf(
+                "Raster Calculator" to { showRasterToolDialog("calculator") },
+                "Clip Raster" to { showRasterToolDialog("clip") },
+                "Reclassify" to { showRasterToolDialog("reclassify") },
+                "Resample" to { showRasterToolDialog("resample") },
+                "Raster Statistics" to { showRasterStatistics() })
+            "Convert" -> listOf(
+                "Raster → GeoTIFF" to { runRasterConversion("raster-convert") },
+                "Raster → Polygon" to { runRasterConversion("raster-to-polygon") },
+                "Vector → GeoPackage" to { runVectorConversion("gpkg") },
+                "Vector → GeoJSON" to { runVectorConversion("geojson") },
+                "Vector → KML" to { runVectorConversion("kml") },
+                "Polygon → Raster" to { showPolygonToRasterDialog() })
             "Layout" -> listOf("Open layout" to { showLayout() })
             else -> emptyList()
         }
@@ -427,6 +458,12 @@ class MainActivity : Activity() {
         try {
             when (requestCode) {
                 projectSaveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "{}").toByteArray()) }; status.text = "Project saved (vector layers and map view)" }
+                exportCode -> {
+                    val source = pendingExportFile ?: error("No processing output is ready")
+                    contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }
+                    status.text = "Exported " + displayName(uri)
+                    pendingExportFile = null
+                }
                 projectOpenCode -> {
                     val loaded = contentResolver.openInputStream(uri)!!.bufferedReader().use { GisProject.decode(it.readText()) }
                     layers.clear(); layers.addAll(loaded.layers); active = loaded.activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
@@ -559,7 +596,8 @@ class MainActivity : Activity() {
                     topLeftLon = tl.getDouble(0), topLeftLat = tl.getDouble(1),
                     topRightLon = tr.getDouble(0), topRightLat = tr.getDouble(1),
                     bottomRightLon = br.getDouble(0), bottomRightLat = br.getDouble(1),
-                    bottomLeftLon = bl.getDouble(0), bottomLeftLat = bl.getDouble(1)
+                    bottomLeftLon = bl.getDouble(0), bottomLeftLat = bl.getDouble(1),
+                    sourcePath = file.absolutePath
                 )
                 runOnUiThread {
                     rasters.add(overlay); render(); refresh()
@@ -699,6 +737,32 @@ class MainActivity : Activity() {
             style.addLayer(FillLayer(fillId, sourceId).withProperties(PropertyFactory.fillColor("#70A7D8"), PropertyFactory.fillOpacity(0.32f)))
             style.addLayer(LineLayer(lineId, sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
             style.addLayer(CircleLayer(pointId, sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
+        }
+        runCatching { style.removeLayer("agis_selected_line"); style.removeLayer("agis_selected_fill"); style.removeSource("agis_selected_source") }
+        runCatching { style.removeLayer("agis_edit_handles_layer"); style.removeSource("agis_edit_handles_source") }
+        if (selectedLayer in layers.indices && selectedFeature in layers[selectedLayer].features.indices) {
+            val selected = layers[selectedLayer].features[selectedFeature]
+            val selectedJson = GeoJson.encode(GisLayer(name = "selected", geometryType = selected.geometry.geometryType,
+                features = mutableListOf(selected.copy(geometry = selected.geometry.copy()))))
+            style.addSource(GeoJsonSource("agis_selected_source", FeatureCollection.fromJson(selectedJson)))
+            style.addLayer(FillLayer("agis_selected_fill", "agis_selected_source").withProperties(
+                PropertyFactory.fillColor("#F39C35"), PropertyFactory.fillOpacity(0.22f)))
+            style.addLayer(LineLayer("agis_selected_line", "agis_selected_source").withProperties(
+                PropertyFactory.lineColor("#E34B35"), PropertyFactory.lineWidth(4f)))
+            if (mode == "Vertex Edit") {
+                val handleFeatures = org.json.JSONArray()
+                selected.geometry.coordinates.forEachIndexed { index, coordinate ->
+                    val geom = org.json.JSONObject().put("type", "Point")
+                        .put("coordinates", org.json.JSONArray().put(coordinate.x).put(coordinate.y))
+                    handleFeatures.put(org.json.JSONObject().put("type", "Feature").put("id", index)
+                        .put("geometry", geom).put("properties", org.json.JSONObject().put("vertex", index + 1)))
+                }
+                val handlesJson = org.json.JSONObject().put("type", "FeatureCollection").put("features", handleFeatures).toString()
+                style.addSource(GeoJsonSource("agis_edit_handles_source", handlesJson))
+                style.addLayer(CircleLayer("agis_edit_handles_layer", "agis_edit_handles_source").withProperties(
+                    PropertyFactory.circleColor("#FFD43B"), PropertyFactory.circleStrokeColor("#24352C"),
+                    PropertyFactory.circleStrokeWidth(2f), PropertyFactory.circleRadius(7f)))
+            }
         }
     }
 
