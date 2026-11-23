@@ -680,7 +680,8 @@ class MainActivity : Activity() {
         if (layers.isEmpty()) { pendingSketchType = type; createLayer(); return }
         val geometryType = layers[active].geometryType
         val expected = when (type) {
-            "Point" -> listOf("Point", "MultiPoint")
+            "Point" -> listOf("Point")
+            "MultiPoint" -> listOf("MultiPoint")
             "Line" -> listOf("LineString", "MultiLineString")
             "Polygon" -> listOf("Polygon", "MultiPolygon")
             else -> emptyList()
