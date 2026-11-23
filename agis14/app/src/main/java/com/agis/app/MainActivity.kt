@@ -1588,6 +1588,9 @@ class MainActivity : Activity() {
                     rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
                         LinearLayout.LayoutParams(0, dp(22), 1f))
                 }
+                // A color ramp is meaningful for the single-band pseudocolor renderer.
+                // Switch automatically when the user changes the ramp from RGB mode.
+                if (position != raster.colorRamp && renderer.selectedItemPosition == 0) renderer.setSelection(1)
             }
         }
         val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
