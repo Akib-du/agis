@@ -90,6 +90,46 @@ object PythonIntelliSense {
             Entry("open", "open(fp, mode='r')", true), Entry("mask", "mask(dataset, shapes)", true),
             Entry("features", "features • vector feature utilities"), Entry("warp", "warp • reprojection utilities")
         ),
+        "numpy" to listOf(
+            Entry("array", "array(object, dtype=None)", true), Entry("arange", "arange(start, stop, step)", true),
+            Entry("linspace", "linspace(start, stop, num=50)", true), Entry("where", "where(condition, x, y)", true),
+            Entry("mean", "mean(a, axis=None)", true), Entry("nan", "NaN constant"), Entry("random", "random • random sampling")
+        ),
+        "pandas" to listOf(
+            Entry("DataFrame", "DataFrame(data)", true), Entry("Series", "Series(data)", true),
+            Entry("read_csv", "read_csv(filepath)", true), Entry("read_excel", "read_excel(io)", true),
+            Entry("concat", "concat(objs, axis=0)", true), Entry("merge", "merge(left, right, on=...)", true)
+        ),
+        "matplotlib" to listOf(Entry("pyplot", "pyplot • plotting interface")),
+        "matplotlib.pyplot" to listOf(
+            Entry("plot", "plot(x, y)", true), Entry("imshow", "imshow(X)", true), Entry("hist", "hist(x, bins=10)", true),
+            Entry("scatter", "scatter(x, y)", true), Entry("title", "title(label)", true), Entry("xlabel", "xlabel(label)", true),
+            Entry("ylabel", "ylabel(label)", true), Entry("colorbar", "colorbar()", true), Entry("show", "show()", true),
+            Entry("savefig", "savefig(fname, dpi=None)", true), Entry("subplots", "subplots(nrows=1, ncols=1)", true)
+        ),
+        "os" to listOf(
+            Entry("path", "path • filesystem path utilities"), Entry("listdir", "listdir(path='.')", true),
+            Entry("makedirs", "makedirs(name, exist_ok=False)", true), Entry("getcwd", "getcwd()", true)
+        ),
+        "os.path" to listOf(
+            Entry("join", "join(path, *paths)", true), Entry("exists", "exists(path)", true),
+            Entry("basename", "basename(path)", true), Entry("dirname", "dirname(path)", true)
+        ),
+        "math" to listOf(
+            Entry("sqrt", "sqrt(x)", true), Entry("sin", "sin(x)", true), Entry("cos", "cos(x)", true),
+            Entry("log", "log(x)", true), Entry("pi", "π constant"), Entry("radians", "radians(x)", true)
+        ),
+        "json" to listOf(
+            Entry("load", "load(fp)", true), Entry("loads", "loads(s)", true),
+            Entry("dump", "dump(obj, fp)", true), Entry("dumps", "dumps(obj)", true)
+        ),
+        "rasterio.features" to listOf(
+            Entry("shapes", "shapes(source, mask=None)", true), Entry("rasterize", "rasterize(shapes, out_shape)", true)
+        ),
+        "rasterio.warp" to listOf(
+            Entry("reproject", "reproject(source, destination, ...)", true),
+            Entry("calculate_default_transform", "calculate_default_transform(...)", true)
+        ),
         "np.random" to listOf(
             Entry("rand", "rand(d0, d1, ...)", true), Entry("randint", "randint(low, high=None, size=None)", true),
             Entry("normal", "normal(loc=0, scale=1, size=None)", true)
