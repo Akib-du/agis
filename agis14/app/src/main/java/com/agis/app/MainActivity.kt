@@ -1637,19 +1637,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Labeling • Add / Edit", "Attribute table", "Layer Properties", "Clear Selection", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Labeling • Add / Edit", "Remove labels", "Attribute table", "Layer Properties", "Clear Selection", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
         when (it) {
             0 -> showVectorSymbology(layers[active])
             1 -> showLabelingEditor(layers[active])
-            2 -> showTable()
-            3 -> showVectorProperties(layers[active])
-            4 -> clearFeatureSelection()
-            5 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
-            6 -> saveGeoJson()
-            7 -> exportVectorAs("Shapefile")
-            8 -> zoomLayer()
-            9 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            10 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            2 -> { layers[active].symbology.labelsEnabled = false; render(); refresh(); status.text = "Labels removed • ${layers[active].name}" }
+            3 -> showTable()
+            4 -> showVectorProperties(layers[active])
+            5 -> clearFeatureSelection()
+            6 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
+            7 -> saveGeoJson()
+            8 -> exportVectorAs("Shapefile")
+            9 -> zoomLayer()
+            10 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
+            11 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
     }
 
@@ -2519,9 +2520,10 @@ class MainActivity : Activity() {
             return Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values); setSelection(selected.coerceIn(values.indices)) }
                 .also { panel.addView(it,LinearLayout.LayoutParams(-1,dp(44))) }
         }
-        val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale"),raster.renderer)
+        val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
         val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val classes=spinner("CLASSES", listOf("3","5","7","9","12"), listOf(3,5,7,9,12).indexOf(raster.classCount).let { if(it < 0) 1 else it })
         val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
         val predefinedRasterRamps = listOf(
             listOf("#000000", "#FFFFFF"),
@@ -2569,20 +2571,21 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
+                val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
                 dialog.dismiss(); status.text="Applying raster symbology…"
                 showToolProgress("Applying raster symbology")
                 Thread {
                     try {
                         val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList()))
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount))
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
+                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
                         runOnUiThread {
                             render()
                             refresh()
-                            status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • ${ramps[newRamp]}"
+                            status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale","Classified equal interval")[newRenderer]} • Band $newBand • ${ramps[newRamp]}"
                             hideToolProgress()
                             if (renderInfo.optInt("width") <= 0) message("Symbology generated, but GDAL returned unusual preview dimensions.")
                             if (oldPreview.startsWith(cacheDir.absolutePath) && oldPreview != styledPreview.absolutePath) File(oldPreview).delete()
