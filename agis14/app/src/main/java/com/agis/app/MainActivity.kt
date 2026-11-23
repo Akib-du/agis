@@ -218,25 +218,59 @@ class MainActivity : Activity() {
         }
         rightPanel.addView(panelHeading("Geoprocessing"))
         val search = EditText(this).apply {
-            hint = "Search tools..."; textSize = 13f; setSingleLine(true); setTextColor(uiText); setHintTextColor(uiMuted)
-            setPadding(dp(4), dp(7), dp(4), dp(7)); setBackgroundColor(0xff304354.toInt())
+            hint = "Search geoprocessing tools..."; textSize = 12f; setSingleLine(true)
+            setTextColor(uiText); setHintTextColor(uiMuted)
+            setPadding(dp(7), dp(7), dp(7), dp(7)); setBackgroundColor(0xff304354.toInt())
         }
-        rightPanel.addView(search, LinearLayout.LayoutParams(-1, dp(40)))
-        rightPanel.addView(View(this).apply { setBackgroundColor(0xff526474.toInt()) },
-            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(8); bottomMargin = dp(8) })
-        listOf("Raster Analysis" to { rasterToolbox() }, "Vector Analysis" to { analysisMenu() },
-            "Conversion" to { conversionToolbox() }, "Terrain Analysis" to { rasterToolbox() },
-            "Spatial Statistics" to { rasterToolbox() }).forEach { (label, action) -> rightPanel.addView(catalogRow(label, action)) }
-        search.setOnEditorActionListener { _, _, _ ->
-            val q = search.text.toString().trim().lowercase(Locale.ROOT)
-            when {
-                "raster" in q -> rasterToolbox()
-                "convert" in q || "export" in q -> conversionToolbox()
-                "buffer" in q || "clip" in q || "vector" in q -> analysisMenu()
-                else -> message("No matching tool found. Try Raster, Buffer, Clip or Conversion.")
+        rightPanel.addView(search, LinearLayout.LayoutParams(-1, dp(42)))
+        val toolList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rightPanel.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(toolList)
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun renderToolList(query: String = "") {
+            toolList.removeAllViews()
+            val q = query.trim().lowercase(Locale.ROOT)
+            val catalog = geoprocessingCatalog().filter {
+                q.isBlank() || it.first.lowercase(Locale.ROOT).contains(q) ||
+                    it.second.lowercase(Locale.ROOT).contains(q) || it.third.lowercase(Locale.ROOT).contains(q)
             }
-            true
+            if (catalog.isEmpty()) {
+                toolList.addView(TextView(this).apply {
+                    text = "No matching tools. Try Buffer, Dissolve, Intersect, Reclassify or Raster Calculator."
+                    textSize = 11f; setTextColor(uiMuted); setPadding(dp(5), dp(12), dp(5), dp(8))
+                })
+                return
+            }
+            catalog.groupBy { it.first }.forEach { (category, tools) ->
+                toolList.addView(TextView(this).apply {
+                    text = category.uppercase(Locale.ROOT); textSize = 10f; setTypeface(null, 1)
+                    setTextColor(0xff83b9df.toInt()); setPadding(dp(4), dp(12), dp(3), dp(4))
+                })
+                tools.forEach { (_, name, description) ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL; setPadding(dp(7), dp(6), dp(6), dp(6))
+                        background = rounded(uiPanel2, dp(5)); isClickable = true
+                        setOnClickListener { runGeoprocessingTool(name) }
+                    }
+                    row.addView(TextView(this).apply {
+                        text = name; textSize = 12f; setTextColor(uiText); setTypeface(null, 1)
+                    })
+                    row.addView(TextView(this).apply {
+                        text = description; textSize = 9f; setTextColor(uiMuted); maxLines = 2
+                    })
+                    toolList.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                        setMargins(0, dp(2), 0, dp(3))
+                    })
+                }
+            }
         }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderToolList(s?.toString().orEmpty()) }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        renderToolList()
         workspace.addView(rightPanel, LinearLayout.LayoutParams(dp(226), -1))
         root.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -2238,6 +2272,90 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
         }
         dialog.show()
+    }
+
+    private fun geoprocessingCatalog(): List<Triple<String,String,String>> = listOf(
+        Triple("Data Management", "Merge", "Combine features from two vector layers."),
+        Triple("Data Management", "Append", "Append another layer's features to the active layer output."),
+        Triple("Data Management", "Reproject", "Transform vector coordinates between EPSG:4326 and EPSG:3857."),
+        Triple("Analysis Tools", "Buffer", "Create distance-based polygon buffers in metres."),
+        Triple("Analysis Tools", "Clip", "Extract input features inside a polygon mask."),
+        Triple("Analysis Tools", "Intersect", "Create overlapping geometries and combine input attributes."),
+        Triple("Analysis Tools", "Dissolve", "Combine features, optionally grouped by an attribute."),
+        Triple("Raster Analysis", "Raster Calculator", "Evaluate a raster band expression."),
+        Triple("Raster Analysis", "Reclassify", "Classify raster values using histogram or manual breaks."),
+        Triple("Raster Analysis", "Clip Raster", "Clip a raster using a vector layer or extent."),
+        Triple("Raster Analysis", "Resample Raster", "Change raster cell size."),
+        Triple("Raster Analysis", "Band Statistics", "Calculate raster band statistics."),
+        Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygon features."),
+        Triple("Conversion", "Polygon to Raster", "Rasterize vector features to GeoTIFF."),
+        Triple("Conversion", "Raster Format Conversion", "Convert raster datasets to GeoTIFF, PNG, JPEG or VRT."),
+        Triple("Conversion", "Vector to Shapefile", "Export the active vector layer as a Shapefile package."),
+        Triple("Conversion", "Vector to FileGDB", "Export the active vector layer as a FileGDB package."),
+        Triple("Conversion", "Vector to GeoJSON", "Export the active vector layer to GeoJSON."),
+        Triple("Conversion", "Vector to KML", "Export the active vector layer to KML."),
+        Triple("Statistics", "Calculate Geometry", "View feature count and geometry/attribute information.")
+    )
+
+    private fun runGeoprocessingTool(name: String) {
+        when (name) {
+            "Buffer" -> buffer()
+            "Clip" -> clip()
+            "Merge", "Append" -> merge()
+            "Reproject" -> reproject()
+            "Intersect" -> intersectLayers()
+            "Dissolve" -> dissolveLayer()
+            "Raster Calculator" -> rasterToolbox()
+            "Reclassify" -> rasterToolbox()
+            "Clip Raster" -> rasterToolbox()
+            "Resample Raster" -> rasterToolbox()
+            "Band Statistics" -> rasterToolbox()
+            "Raster Format Conversion" -> rasterToolbox()
+            "Raster to Polygon" -> rasterToPolygonTool()
+            "Polygon to Raster" -> vectorToRasterTool()
+            "Vector to Shapefile" -> exportVector("Shapefile")
+            "Vector to FileGDB" -> exportVector("FileGDB")
+            "Vector to GeoJSON" -> saveGeoJson()
+            "Vector to KML" -> saveKml()
+            "Calculate Geometry" -> {
+                if (layers.isEmpty()) message("Load a vector layer first")
+                else {
+                    val layer = layers[active]
+                    val areas = layer.features.sumOf { runCatching { it.geometry.area }.getOrDefault(0.0) }
+                    val lengths = layer.features.sumOf { runCatching { it.geometry.length }.getOrDefault(0.0) }
+                    message("Layer: ${layer.name}\\nFeatures: ${layer.features.size}\\nGeometry: ${layer.geometryType}\\nCRS: ${layer.crs}\\nTotal planar area: ${areas}\\nTotal length: ${lengths}")
+                }
+            }
+        }
+    }
+
+    private fun dissolveLayer() {
+        if (layers.isEmpty()) { message("Load a vector layer first"); return }
+        val layer = layers[active]
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
+        menu("Dissolve field", listOf("Dissolve all features") + fields) { choice ->
+            try {
+                pushUndo()
+                val field = if (choice == 0) null else fields[choice - 1]
+                layers.add(VectorAnalysis.dissolve(layer, field))
+                active = layers.lastIndex; render(); refresh()
+                status.text = "Dissolve completed • ${layers[active].features.size} output feature(s)"
+            } catch (e: Exception) { message(e.message ?: "Dissolve failed") }
+        }
+    }
+
+    private fun intersectLayers() {
+        if (layers.size < 2) { message("Intersect requires two vector layers"); return }
+        val input = layers[active]
+        val choices = layers.indices.filter { it != active }
+        menu("Intersect with overlay layer", choices.map { layers[it].name }) { choice ->
+            try {
+                pushUndo()
+                layers.add(VectorAnalysis.intersect(input, layers[choices[choice]]))
+                active = layers.lastIndex; render(); refresh()
+                status.text = "Intersect completed • ${layers[active].features.size} output feature(s)"
+            } catch (e: Exception) { message(e.message ?: "Intersect failed") }
+        }
     }
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
