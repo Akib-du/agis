@@ -117,6 +117,39 @@ def rasterio_metadata(path):
 
 
 # ---- aGIS processing toolbox -------------------------------------------------
+
+def raster_composite_rgb(red_path, green_path, blue_path, output_path):
+    """Create an RGB GeoTIFF from three single-band rasters, aligned to the red input grid."""
+    import rasterio
+    from rasterio.vrt import WarpedVRT
+    from rasterio.enums import Resampling
+
+    with rasterio.open(red_path) as red, rasterio.open(green_path) as green, rasterio.open(blue_path) as blue:
+        if red.count < 1 or green.count < 1 or blue.count < 1:
+            raise ValueError("Each input must contain at least one raster band.")
+        if red.crs is None:
+            raise ValueError("The Red reference raster must have a defined CRS.")
+        profile = red.profile.copy()
+        profile.update(driver="GTiff", count=3, compress="deflate", predictor=2)
+        with WarpedVRT(green, crs=red.crs, transform=red.transform,
+                       width=red.width, height=red.height,
+                       resampling=Resampling.bilinear) as green_vrt, \
+             WarpedVRT(blue, crs=red.crs, transform=red.transform,
+                       width=red.width, height=red.height,
+                       resampling=Resampling.bilinear) as blue_vrt:
+            with rasterio.open(output_path, "w", **profile) as dst:
+                dst.write(red.read(1), 1)
+                dst.write(green_vrt.read(1), 2)
+                dst.write(blue_vrt.read(1), 3)
+                dst.set_band_description(1, "Red")
+                dst.set_band_description(2, "Green")
+                dst.set_band_description(3, "Blue")
+                dst.update_tags(1, channel="Red")
+                dst.update_tags(2, channel="Green")
+                dst.update_tags(3, channel="Blue")
+    return {"output": output_path, "bands": 3, "channels": ["Red", "Green", "Blue"]}
+
+
 def raster_calculator(input_path, expression, output_path):
     """Backward-compatible single-input wrapper for the multi-raster calculator."""
     import json
