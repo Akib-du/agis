@@ -202,7 +202,7 @@ def raster_calculator_multi(inputs_json, expression, output_path, resampling="bi
                 aligned[key] = stack.enter_context(WarpedVRT(
                     ds, crs=ref.crs, transform=ref.transform,
                     width=ref.width, height=ref.height,
-                    resampling=resampling_method, nodata=np.nan
+                    resampling=resampling_method, dtype="float32", nodata=np.nan
                 ))
         profile = ref.profile.copy()
         profile.update(driver="GTiff", count=1, dtype="float32", nodata=float("nan"),
