@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.ClipData
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.BitmapFactory
@@ -54,6 +55,8 @@ class MainActivity : Activity() {
     private var map: MapLibreMap? = null
     private val layers = mutableListOf<GisLayer>()
     private val rasters = mutableListOf<GisRasterLayer>()
+    // Unified top-to-bottom Contents order; IDs remain stable when lists are reordered.
+    private val layerOrder = mutableListOf<String>()
     private var active = 0
     private lateinit var contents: LinearLayout
     private lateinit var ribbonPanel: LinearLayout
@@ -688,62 +691,130 @@ class MainActivity : Activity() {
 
     private fun importVectorFromDirectory(path: String) = importOgrDataset(path, File(path).name)
 
+    private fun layerToken(raster: GisRasterLayer) = "R:${raster.id}"
+    private fun layerToken(layer: GisLayer) = "V:${layer.id}"
+
+    private fun syncLayerOrder() {
+        val valid = (rasters.map { layerToken(it) } + layers.map { layerToken(it) }).toSet()
+        layerOrder.removeAll { it !in valid }
+        (rasters.map { layerToken(it) } + layers.map { layerToken(it) }).forEach { token ->
+            if (token !in layerOrder) layerOrder.add(token)
+        }
+    }
+
+    private fun moveLayerToken(source: String, target: String, insertAfter: Boolean) {
+        if (source == target || source !in layerOrder || target !in layerOrder) return
+        layerOrder.remove(source)
+        var destination = layerOrder.indexOf(target)
+        if (destination < 0) destination = layerOrder.size
+        if (insertAfter) destination++
+        layerOrder.add(destination.coerceIn(0, layerOrder.size), source)
+        render()
+        refresh()
+        status.text = "Layer drawing order updated"
+    }
+
     private fun render() {
         val style = map?.style ?: return
-        rasters.forEachIndexed { i, raster ->
-            val sourceId = "agis_raster_source_$i"; val layerId = "agis_raster_layer_$i"
-            runCatching { style.removeLayer(layerId) }; runCatching { style.removeSource(sourceId) }
-            if (!raster.visible) return@forEachIndexed
-            val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return@forEachIndexed
-            val quad = LatLngQuad(
-                LatLng(raster.topLeftLat, raster.topLeftLon), LatLng(raster.topRightLat, raster.topRightLon),
-                LatLng(raster.bottomRightLat, raster.bottomRightLon), LatLng(raster.bottomLeftLat, raster.bottomLeftLon)
-            )
-            style.addSource(ImageSource(sourceId, quad, bitmap))
-            style.addLayer(RasterLayer(layerId, sourceId))
+        syncLayerOrder()
+        // Remove previous overlays first so the Contents order is also the map drawing order.
+        layerOrder.forEach { token ->
+            val id = token.substringAfter(':')
+            if (token.startsWith("R:")) {
+                runCatching { style.removeLayer("agis_raster_layer_$id") }
+                runCatching { style.removeSource("agis_raster_source_$id") }
+            } else {
+                listOf("point", "line", "fill").forEach { part -> runCatching { style.removeLayer("agis_vector_${part}_$id") } }
+                runCatching { style.removeSource("agis_vector_source_$id") }
+            }
         }
-        layers.forEachIndexed { i, layer ->
-            val sourceId = "agis_vector_source_$i"; val fillId = "agis_vector_fill_$i"; val lineId = "agis_vector_line_$i"; val pointId = "agis_vector_point_$i"
-            runCatching { style.removeLayer(pointId) }; runCatching { style.removeLayer(lineId) }; runCatching { style.removeLayer(fillId) }; runCatching { style.removeSource(sourceId) }
-            if (!layer.visible) return@forEachIndexed
-            val source = GeoJsonSource(sourceId, FeatureCollection.fromJson(GeoJson.encode(layer)))
-            style.addSource(source)
-            style.addLayer(FillLayer(fillId, sourceId).withProperties(PropertyFactory.fillColor("#70A7D8"), PropertyFactory.fillOpacity(0.32f)))
-            style.addLayer(LineLayer(lineId, sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
-            style.addLayer(CircleLayer(pointId, sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
+        layerOrder.forEach { token ->
+            val id = token.substringAfter(':')
+            if (token.startsWith("R:")) {
+                val raster = rasters.firstOrNull { it.id == id } ?: return@forEach
+                if (!raster.visible) return@forEach
+                val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return@forEach
+                val quad = LatLngQuad(
+                    LatLng(raster.topLeftLat, raster.topLeftLon), LatLng(raster.topRightLat, raster.topRightLon),
+                    LatLng(raster.bottomRightLat, raster.bottomRightLon), LatLng(raster.bottomLeftLat, raster.bottomLeftLon)
+                )
+                val sourceId = "agis_raster_source_$id"
+                style.addSource(ImageSource(sourceId, quad, bitmap))
+                style.addLayer(RasterLayer("agis_raster_layer_$id", sourceId))
+            } else {
+                val layer = layers.firstOrNull { it.id == id } ?: return@forEach
+                if (!layer.visible) return@forEach
+                val sourceId = "agis_vector_source_$id"
+                style.addSource(GeoJsonSource(sourceId, FeatureCollection.fromJson(GeoJson.encode(layer))))
+                style.addLayer(FillLayer("agis_vector_fill_$id", sourceId).withProperties(PropertyFactory.fillColor("#70A7D8"), PropertyFactory.fillOpacity(0.32f)))
+                style.addLayer(LineLayer("agis_vector_line_$id", sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
+                style.addLayer(CircleLayer("agis_vector_point_$id", sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
+            }
+        }
+    }
+
+    private fun attachLayerDrag(row: View, token: String) {
+        row.tag = token
+        row.setOnLongClickListener {
+            val clip = ClipData.newPlainText("aGIS layer", token)
+            if (Build.VERSION.SDK_INT >= 24) row.startDragAndDrop(clip, View.DragShadowBuilder(row), null, 0)
+            else @Suppress("DEPRECATION") row.startDrag(clip, View.DragShadowBuilder(row), null, 0)
+            true
+        }
+        row.setOnDragListener { view, event ->
+            when (event.action) {
+                android.view.DragEvent.ACTION_DRAG_ENTERED -> { view.setBackgroundColor(0x333b9b75); true }
+                android.view.DragEvent.ACTION_DRAG_EXITED -> { view.setBackgroundColor(Color.TRANSPARENT); true }
+                android.view.DragEvent.ACTION_DROP -> {
+                    view.setBackgroundColor(Color.TRANSPARENT)
+                    val from = event.clipData.getItemAt(0).text?.toString()
+                    val to = view.tag as? String
+                    if (from != null && to != null) moveLayerToken(from, to, event.y > view.height / 2f)
+                    true
+                }
+                android.view.DragEvent.ACTION_DRAG_ENDED -> { view.setBackgroundColor(Color.TRANSPARENT); true }
+                else -> true
+            }
         }
     }
 
     private fun refresh() {
         contents.removeAllViews()
-        if (layers.isEmpty() && rasters.isEmpty()) {
+        syncLayerOrder()
+        if (layerOrder.isEmpty()) {
             contents.addView(TextView(this).apply { text = "No data loaded.\nUse + Open data to add GeoJSON, KML, GeoPackage, ZIP Shapefile or GeoTIFF."; textSize = 11f; setTextColor(0xff69746e.toInt()); setPadding(5, 10, 5, 10) })
+            return
         }
-        if (rasters.isNotEmpty()) {
-            contents.addView(TextView(this).apply { text = "RASTER DATA"; textSize = 10f; setTextColor(0xff78847d.toInt()); setPadding(4, 7, 4, 2); setTypeface(null, 1) })
-            rasters.forEachIndexed { i, raster ->
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
+        contents.addView(TextView(this).apply {
+            text = "CONTENTS  •  Long-press and drag to reorder"; textSize = 10f
+            setTextColor(0xff526159.toInt()); setPadding(4, 7, 4, 5); setTypeface(null, 1)
+        })
+        layerOrder.forEach { token ->
+            val id = token.substringAfter(':')
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
+            if (token.startsWith("R:")) {
+                val raster = rasters.firstOrNull { it.id == id } ?: return@forEach
                 row.addView(CheckBox(this).apply { isChecked = raster.visible; setOnCheckedChangeListener { _, visible -> raster.visible = visible; render() } })
-                row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(0xff31423a.toInt()); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(TextView(this).apply {
+                    text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(0xff31423a.toInt()); setPadding(3, 3, 3, 3)
+                    setOnClickListener { zoomRaster(raster) }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(smallButton("⋮") { menu(raster.name, listOf("Zoom to raster", "Remove raster")) { action ->
-                    if (action == 0) zoomRaster(raster) else { rasters.removeAt(i); render(); refresh() }
+                    if (action == 0) zoomRaster(raster) else { rasters.remove(raster); syncLayerOrder(); render(); refresh() }
                 } })
-                contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
-            }
-        }
-        if (layers.isNotEmpty()) {
-            contents.addView(TextView(this).apply { text = "VECTOR DATA"; textSize = 10f; setTextColor(0xff78847d.toInt()); setPadding(4, 7, 4, 2); setTypeface(null, 1) })
-            layers.forEachIndexed { i, layer ->
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
+            } else {
+                val layerIndex = layers.indexOfFirst { it.id == id }
+                val layer = layers.getOrNull(layerIndex) ?: return@forEach
                 row.addView(CheckBox(this).apply { isChecked = layer.visible; setOnCheckedChangeListener { _, visible -> layer.visible = visible; render() } })
                 row.addView(TextView(this).apply {
                     text = "■  ${layer.name}\n    ${layer.features.size} features · ${layer.geometryType}"; textSize = 10f; setTextColor(0xff31423a.toInt()); setPadding(3, 3, 3, 3)
-                    setOnClickListener { active = i; selectedLayer = i; showTable() }
+                    setOnClickListener { active = layerIndex; selectedLayer = layerIndex; showTable() }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
-                row.addView(smallButton("⋮") { active = i; layerMenu() })
-                contents.addView(row)
+                row.addView(smallButton("Table") { active = layerIndex; selectedLayer = layerIndex; showTable() })
+                row.addView(smallButton("⋮") { active = layerIndex; layerMenu() })
             }
+            attachLayerDrag(row, token)
+            contents.addView(row)
         }
     }
 
