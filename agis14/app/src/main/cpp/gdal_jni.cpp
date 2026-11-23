@@ -291,10 +291,11 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
                 if (readBands >= 4 && values[3][i] == 0) valid = false;
                 rgba[i] = valid ? 255 : 0;
             }
-        } else if (singleBandMode && rendererMode == 1) {
+        } else if (singleBandMode && (rendererMode == 1 || rendererMode == 3)) {
             for (size_t i = 0; i < count; ++i) {
                 const double range=maxs[0]-mins[0];
-                const double t=(range>0.0&&std::isfinite(values[0][i]))?std::max(0.0,std::min(1.0,(static_cast<double>(values[0][i])-mins[0])/range)):0.0;
+                double t=(range>0.0&&std::isfinite(values[0][i]))?std::max(0.0,std::min(1.0,(static_cast<double>(values[0][i])-mins[0])/range)):0.0;
+                if (rendererMode == 3) { const int cls = std::min(classCount - 1, static_cast<int>(t * classCount)); t = (static_cast<double>(cls) + 0.5) / classCount; }
                 const auto color=palette(t,rampId,reverseRamp);rgba[i]=color[outBand];
             }
         } else {
