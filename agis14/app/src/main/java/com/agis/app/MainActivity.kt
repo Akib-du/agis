@@ -2038,7 +2038,7 @@ class MainActivity : Activity() {
             5 -> listOf(0xff000080.toInt(), 0xff00ffff.toInt(), 0xff00ff00.toInt(), 0xffffff00.toInt(), 0xff800000.toInt())
             6 -> raster.customColorRamp.mapNotNull { runCatching { android.graphics.Color.parseColor(it) }.getOrNull() }.ifEmpty { listOf(Color.BLACK, Color.WHITE) }
             else -> listOf(Color.BLACK, Color.WHITE)
-        }.let { if (raster.reverseRamp) it.reversed() else it }
+        }.let { if (raster.reverseRamp) it else it.reversed() }
         val bar = View(this).apply {
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, colors.toIntArray()
