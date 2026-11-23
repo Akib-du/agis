@@ -65,6 +65,11 @@ class MainActivity : Activity() {
     private var selectedLayer = -1
     private var selectedFeature = -1
     private var pendingSketchType: String? = null
+    private var pendingMapPoint: LatLng? = null
+    private var pendingVertexIndex: Int = -1
+    private var pendingRasterExport: File? = null
+    private var exportFormat: String = ""
+    private val exportTreeCode = 26
     private val openCode = 20
     private val saveCode = 21
     private val kmlCode = 22
@@ -95,7 +100,7 @@ class MainActivity : Activity() {
         val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
         val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
-        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Layout").forEach { tab ->
+        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Raster", "Conversion", "Export", "Layout").forEach { tab ->
             tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
         }
         tabStrip.addView(tabs); ribbon.addView(tabStrip)
@@ -191,6 +196,11 @@ class MainActivity : Activity() {
                     when (mode) {
                         "Identify" -> identify(p)
                         "Select" -> selectFeatureAt(p)
+                        "MoveFeature" -> moveSelectedFeatureAt(p)
+                        "MoveVertexPick" -> pickVertexAt(p)
+                        "MoveVertexPlace" -> placePickedVertexAt(p)
+                        "AddVertex" -> addVertexAt(p)
+                        "DeleteVertex" -> deleteVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
@@ -230,8 +240,32 @@ class MainActivity : Activity() {
             "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
             "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
             "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Create feature class" to { createLayer() }, "Add field" to { addField() }, "Edit selected" to { editSelectedFeature() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Edit" -> listOf(
+                "Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" },
+                "Move feature" to { if (hasSelectedFeature()) { mode = "MoveFeature"; pendingMapPoint = null; status.text = "Tap move origin, then destination" } },
+                "Move vertex" to { if (hasSelectedFeature()) { mode = "MoveVertexPick"; status.text = "Tap a vertex, then its new location" } },
+                "Add vertex" to { if (hasSelectedFeature()) { mode = "AddVertex"; status.text = "Tap the map to add a vertex" } },
+                "Delete vertex" to { if (hasSelectedFeature()) { mode = "DeleteVertex"; status.text = "Tap the vertex to delete" } },
+                "Resize feature" to { scaleSelectedFeature() },
+                "Edit attributes" to { editSelectedFeature() },
+                "Create feature class" to { createLayer() }, "Add field" to { addField() },
+                "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
             "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject" to { reproject() })
+            "Raster" -> listOf(
+                "Raster statistics" to { rasterStatistics() },
+                "Convert format" to { convertRasterFormat() },
+                "Clip raster" to { rasterTranslate("clip") },
+                "Resample raster" to { rasterTranslate("resample") })
+            "Conversion" -> listOf(
+                "Vector to Shapefile" to { beginVectorExport("ESRI Shapefile") },
+                "Vector to FileGDB" to { beginVectorExport("FileGDB") },
+                "Raster to GeoTIFF" to { convertRasterFormat("GTiff") },
+                "Raster to PNG" to { convertRasterFormat("PNG") },
+                "Export GeoJSON" to { saveGeoJson() }, "Export KML" to { saveKml() })
+            "Export" -> listOf(
+                "Shapefile (.shp)" to { beginVectorExport("ESRI Shapefile") },
+                "FileGDB feature class" to { beginVectorExport("FileGDB") },
+                "GeoJSON" to { saveGeoJson() }, "KML" to { saveKml() })
             "Layout" -> listOf("Open layout" to { showLayout() })
             else -> emptyList()
         }
@@ -555,7 +589,7 @@ class MainActivity : Activity() {
                 val tl = metadata.getJSONArray("topLeft"); val tr = metadata.getJSONArray("topRight")
                 val br = metadata.getJSONArray("bottomRight"); val bl = metadata.getJSONArray("bottomLeft")
                 val overlay = GisRasterLayer(
-                    name = displayName, pngPath = png.absolutePath,
+                    name = displayName, pngPath = png.absolutePath, sourcePath = file.absolutePath,
                     topLeftLon = tl.getDouble(0), topLeftLat = tl.getDouble(1),
                     topRightLon = tr.getDouble(0), topRightLat = tr.getDouble(1),
                     bottomRightLon = br.getDouble(0), bottomRightLat = br.getDouble(1),
@@ -874,8 +908,8 @@ class MainActivity : Activity() {
         } }
         if (best == null) { status.text = "No vector feature found near the tapped location"; return }
         selectedLayer = best!!.first; selectedFeature = best!!.second; active = selectedLayer
-        status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1}"
-        editFeature(selectedLayer, selectedFeature)
+        status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1} • choose an Edit tool"
+        render()
     }
 
     private fun placemarkMenu() = menu("Insert placemark", listOf("Add at My location (GPS/network)", "Tap map to place", "Place at map centre")) {
