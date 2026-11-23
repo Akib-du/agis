@@ -2538,6 +2538,31 @@ class MainActivity : Activity() {
             if (position == 6) customRasterRampColors else predefinedRasterRamps[position]
         val ramp=spinner("COLOR SCHEME",ramps,raster.colorRamp)
         val rasterRampPreview=addPalettePreview(panel,rasterColors(raster.colorRamp.coerceIn(ramps.indices)))
+        val classBreaksPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(3), dp(4), dp(3)) }
+        panel.addView(classBreaksPanel, LinearLayout.LayoutParams(-1, -2))
+        fun updateClassBreakPreview() {
+            classBreaksPanel.removeAllViews()
+            if (!raster.rasterMin.isFinite() || !raster.rasterMax.isFinite()) {
+                classBreaksPanel.addView(TextView(this).apply { text = "Class ranges will appear after raster statistics are available."; textSize = 10f; setTextColor(uiText) })
+                return
+            }
+            val count = classes.selectedItem.toString().toIntOrNull() ?: 5
+            val colors = rasterColors(ramp.selectedItemPosition)
+            val span = raster.rasterMax - raster.rasterMin
+            for (i in 0 until count) {
+                val lo = raster.rasterMin + span * i / count
+                val hi = if (i == count - 1) raster.rasterMax else raster.rasterMin + span * (i + 1) / count
+                val color = colors[(i.toFloat() / (count - 1).coerceAtLeast(1) * (colors.size - 1)).toInt().coerceIn(colors.indices)]
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
+                row.addView(View(this).apply { setBackgroundColor(Color.parseColor(color)) }, LinearLayout.LayoutParams(dp(22), dp(18)))
+                row.addView(TextView(this).apply { text = String.format(Locale.US, "%.6f – %.6f", lo, hi); textSize = 10f; setTextColor(uiText); setPadding(dp(8), 0, 0, 0) })
+                classBreaksPanel.addView(row)
+            }
+        }
+        classes.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateClassBreakPreview() }
+        }
         fun updateRasterRampPreview(position: Int) {
             rasterRampPreview.removeAllViews()
             rasterColors(position).forEach { color ->
@@ -2549,6 +2574,7 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 updateRasterRampPreview(position)
+                updateClassBreakPreview()
                 if (position == 6 || position != raster.colorRamp) {
                     if (renderer.selectedItemPosition == 0) renderer.setSelection(1)
                 }
@@ -2595,6 +2621,7 @@ class MainActivity : Activity() {
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
         }
+        updateClassBreakPreview()
         dialog.show()
     }
 
