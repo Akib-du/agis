@@ -326,7 +326,7 @@ def execute_python(code):
             namespace.setdefault("plt", plt)
             # Make the public ArcPy-inspired API importable and available as agis/ag.
             import agis as _agis_module
-            namespace.setdefault("agis", _agis_module)
+            namespace["agis"] = _agis_module
             namespace.setdefault("ag", _agis_module)
             exec(compile(str(code), "<aGIS-Python-Window>", "exec"), namespace, namespace)
         text = output.getvalue()
