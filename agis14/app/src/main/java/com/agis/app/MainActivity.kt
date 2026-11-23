@@ -2774,11 +2774,11 @@ class MainActivity : Activity() {
             setBackgroundColor(0xff1f2b38.toInt())
         }
         panel.addView(TextView(this).apply {
-            text = "Embedded Python • persistent session\\nUse NumPy, Rasterio and GDAL/OGR imports in your code."
+            text = "Embedded Python • persistent session\nUse NumPy, Rasterio and GDAL/OGR imports in your code."
             textSize = 11f; setTextColor(uiMuted); setPadding(0, 0, 0, dp(7))
         })
         val editor = EditText(this).apply {
-            setText("# aGIS Python Window\\nimport numpy as np\\nprint('Python is ready')\\n")
+            setText("# aGIS Python Window\nimport numpy as np\nprint('Python is ready')\n")
             textSize = 13f; setTextColor(0xffe5edf4.toInt()); setHintTextColor(uiMuted)
             gravity = Gravity.TOP or Gravity.START; minLines = 8; maxLines = 16
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
