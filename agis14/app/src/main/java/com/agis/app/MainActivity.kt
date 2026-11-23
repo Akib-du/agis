@@ -1551,6 +1551,7 @@ class MainActivity : Activity() {
             }
             previewBox.addView(strip)
         }
+        lateinit var renderStops: () -> Unit
         fun editStop(index: Int) {
             val input = EditText(this).apply {
                 setText(colors[index]); setSelection(text.length)
@@ -1571,7 +1572,7 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }
-        fun renderStops() {
+        renderStops = {
             stopsBox.removeAllViews()
             colors.forEachIndexed { index, color ->
                 val row = LinearLayout(this).apply {
