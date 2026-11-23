@@ -123,12 +123,14 @@ def raster_calculator(input_path, expression, output_path):
     return raster_calculator_multi(json.dumps({"A": input_path}), expression, output_path)
 
 
-def raster_calculator_multi(inputs_json, expression, output_path):
-    """Evaluate a safe map-algebra expression over aligned raster inputs A..H."""
+def raster_calculator_multi(inputs_json, expression, output_path, resampling="bilinear"):
+    """Evaluate map algebra after warping every input onto raster A's exact grid."""
     import ast
     import json
     from contextlib import ExitStack
     import rasterio
+    from rasterio.vrt import WarpedVRT
+    from rasterio.enums import Resampling
 
     raw_inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
     if not raw_inputs:
@@ -174,28 +176,43 @@ def raster_calculator_multi(inputs_json, expression, output_path):
             if node.keywords:
                 raise ValueError("Use positional function arguments only.")
     code = compile(tree, "<aGIS-raster-calculator>", "eval")
+    resampling_name = str(resampling).lower()
+    if resampling_name not in ("nearest", "bilinear", "cubic"):
+        raise ValueError("Resampling must be nearest, bilinear, or cubic.")
+    resampling_method = getattr(Resampling, resampling_name)
 
     with ExitStack() as stack:
-        datasets = {key: stack.enter_context(rasterio.open(item["path"])) for key, item in inputs.items()}
-        ref = datasets["A"]
-        for key, ds in datasets.items():
+        sources = {key: stack.enter_context(rasterio.open(item["path"])) for key, item in inputs.items()}
+        ref = sources["A"]
+        if ref.crs is None:
+            raise ValueError("Reference raster A has no CRS. Define its CRS before automatic alignment.")
+        aligned = {}
+        for key, ds in sources.items():
             band_number = inputs[key]["band"]
             if band_number < 1 or band_number > ds.count:
                 raise ValueError("Input " + key + " requests band " + str(band_number) +
                                  " but the raster has " + str(ds.count) + " band(s).")
-            if (ds.width != ref.width or ds.height != ref.height or
-                    ds.transform != ref.transform or ds.crs != ref.crs):
-                raise ValueError(
-                    "Raster " + key + " is not aligned with A. Match CRS, cell size, extent and pixel alignment first."
-                )
+            same_grid = (ds.width == ref.width and ds.height == ref.height and
+                         ds.transform == ref.transform and ds.crs == ref.crs)
+            if same_grid:
+                aligned[key] = ds
+            else:
+                if ds.crs is None:
+                    raise ValueError("Raster " + key + " has no CRS; automatic alignment requires a defined CRS.")
+                aligned[key] = stack.enter_context(WarpedVRT(
+                    ds, crs=ref.crs, transform=ref.transform,
+                    width=ref.width, height=ref.height,
+                    resampling=resampling_method, nodata=np.nan
+                ))
         profile = ref.profile.copy()
         profile.update(driver="GTiff", count=1, dtype="float32", nodata=float("nan"),
                        compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
             for _, window in ref.block_windows(1):
                 arrays = {
-                    key: ds.read(inputs[key]["band"], window=window, masked=True).filled(np.nan).astype("float32")
-                    for key, ds in datasets.items()
+                    key: aligned[key].read(inputs[key]["band"], window=window, masked=True)
+                        .filled(np.nan).astype("float32")
+                    for key in inputs
                 }
                 namespace = dict(arrays)
                 namespace.update(functions)
@@ -208,6 +225,27 @@ def raster_calculator_multi(inputs_json, expression, output_path):
                     raise ValueError("Expression output shape does not match the input raster grid.")
                 dst.write(result, 1, window=window)
     return output_path
+
+
+# ---- Interactive Python window ----------------------------------------------
+_python_console_namespace = {"__name__": "__agis_console__", "np": np}
+
+
+def execute_python(code):
+    """Execute user-entered Python in a persistent interactive namespace."""
+    import contextlib
+    import io
+    import traceback
+    namespace = _python_console_namespace
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            exec(compile(str(code), "<aGIS-Python-Window>", "exec"), namespace, namespace)
+        text = output.getvalue()
+        return text if text.strip() else "Code executed successfully."
+    except Exception:
+        text = output.getvalue()
+        return text + traceback.format_exc()
 
 def raster_reproject(input_path, output_path, target_crs):
     import rasterio
