@@ -478,7 +478,7 @@ class MainActivity : Activity() {
                 Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
                 Triple("◉", "NDVI") { rasterToolbox() }, Triple("✣", "Combination") { rasterToolbox() },
                 Triple("▦", "Classification") { rasterToolbox() }, Triple("☼", "Enhancement") { rasterToolbox() },
-                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
+                Triple("▩", "Band Composite") { rasterCompositeDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
                 Triple("＋", "Add Data") { openData() }, Triple("🌐", "Download DEM") { openOpenTopographyDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("📁", "Add Folder") { openGdbFolder() },
@@ -1423,7 +1423,7 @@ class MainActivity : Activity() {
         }
         label("SATELLITE")
         val sat=Spinner(this)
-        val satNames=listOf("Sentinel-2 L2A","Landsat 7 C2 L2","Landsat 9 C2 L2")
+        val satNames=listOf("Sentinel-2 L2A","Landsat 7 C2 L1","Landsat 7 C2 L2","Landsat 9 C2 L1","Landsat 9 C2 L2")
         sat.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,satNames)
         panel.addView(sat,LinearLayout.LayoutParams(-1,dp(42)))
         label("FROM DATE (YYYY-MM-DD)"); val from=field("2020-01-01","2020-01-01")
@@ -1473,13 +1473,16 @@ class MainActivity : Activity() {
         showToolProgress("Searching satellite catalogue…")
         Thread {
             try {
-                val collection=if(si==0) "sentinel-2-l2a" else "landsat-c2-l2"
+                val isSentinel=si==0
+                val isL1=si==1 || si==3
+                val platform=if(si==1 || si==2) "landsat-7" else "landsat-9"
+                val collection=if(isSentinel) "sentinel-2-l2a" else if(isL1) "landsat-c2-l1" else "landsat-c2-l2"
                 val q=org.json.JSONObject().put("eo:cloud_cover",org.json.JSONObject().put("lte",maxCloud))
-                if(si==1) q.put("platform",org.json.JSONObject().put("eq","landsat-7"))
-                if(si==2) q.put("platform",org.json.JSONObject().put("eq","landsat-9"))
+                if(!isSentinel) q.put("platform",org.json.JSONObject().put("eq",platform))
                 val body=org.json.JSONObject().put("collections",org.json.JSONArray().put(collection)).put("intersects",geom)
                     .put("datetime",from+"T00:00:00Z/"+to+"T23:59:59Z").put("query",q).put("limit",40)
-                val c=URL("https://earth-search.aws.element84.com/v1/search").openConnection() as HttpURLConnection
+                val api=if(isL1) "https://planetarycomputer.microsoft.com/api/stac/v1/search" else "https://earth-search.aws.element84.com/v1/search"
+                val c=URL(api).openConnection() as HttpURLConnection
                 c.requestMethod="POST"; c.connectTimeout=30000; c.readTimeout=60000; c.doOutput=true
                 c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Accept","application/geo+json")
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -1497,13 +1500,48 @@ class MainActivity : Activity() {
     }
 
     private fun chooseSatelliteScene(scenes:List<org.json.JSONObject>, si:Int) {
-        val labels=Array(scenes.size) { i ->
-            val p=scenes[i].optJSONObject("properties") ?: org.json.JSONObject()
-            scenes[i].optString("id")+" • "+p.optString("datetime").take(10)+" • "+p.optDouble("eo:cloud_cover",0.0)+"% cloud"
+        val scroll=ScrollView(this)
+        val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(6),dp(10),dp(8)) }
+        scroll.addView(list)
+        val dialog=AlertDialog.Builder(this).setTitle("Found "+scenes.size+" scenes • preview and choose")
+            .setView(scroll).setNegativeButton("Close",null).create()
+        scenes.forEach { scene ->
+            val props=scene.optJSONObject("properties") ?: org.json.JSONObject()
+            val assets=scene.optJSONObject("assets") ?: org.json.JSONObject()
+            val previewKeys=listOf("thumbnail","rendered_preview","visual","overview")
+            var previewUrl:String?=null
+            for(k in previewKeys) {
+                val href=assets.optJSONObject(k)?.optString("href","")
+                if(!href.isNullOrBlank() && href.startsWith("https://")) { previewUrl=href; break }
+            }
+            val row=LinearLayout(this).apply {
+                orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL
+                setPadding(dp(6),dp(6),dp(6),dp(6)); background=rounded(uiPanel2,dp(7)); isClickable=true
+            }
+            val image=ImageView(this).apply {
+                setBackgroundColor(0xff344656.toInt()); scaleType=ImageView.ScaleType.CENTER_CROP
+            }
+            row.addView(image,LinearLayout.LayoutParams(dp(112),dp(78)).apply { rightMargin=dp(9) })
+            val info=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+            val date=props.optString("datetime").take(10)
+            val cloud=props.optDouble("eo:cloud_cover",Double.NaN)
+            val cloudText=if(cloud.isNaN()) "Cloud n/a" else String.format(Locale.US,"%.1f%% cloud",cloud)
+            info.addView(TextView(this).apply { text=scene.optString("id"); textSize=11f; setTextColor(uiText); setTypeface(null,1); maxLines=2 })
+            info.addView(TextView(this).apply { text="$date  •  $cloudText"; textSize=10f; setTextColor(uiMuted); setPadding(0,dp(4),0,0) })
+            info.addView(TextView(this).apply { text=props.optString("platform").uppercase(Locale.ROOT)+"  •  Tap to select"; textSize=9f; setTextColor(0xff83b9df.toInt()); setPadding(0,dp(3),0,0) })
+            row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+            row.setOnClickListener { dialog.dismiss(); chooseSatelliteBands(scene,si) }
+            list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
+            if(previewUrl!=null) Thread {
+                val bitmap=runCatching {
+                    val conn=URL(previewUrl).openConnection() as HttpURLConnection
+                    conn.connectTimeout=15000; conn.readTimeout=30000
+                    conn.inputStream.use { BitmapFactory.decodeStream(it) }.also { conn.disconnect() }
+                }.getOrNull()
+                if(bitmap!=null) runOnUiThread { if(!isFinishing) image.setImageBitmap(bitmap) }
+            }.start()
         }
-        AlertDialog.Builder(this).setTitle("Found "+scenes.size+" scenes • choose one").setItems(labels) { _,which ->
-            chooseSatelliteBands(scenes[which],si)
-        }.setNegativeButton("Cancel",null).show()
+        dialog.show()
     }
 
     private fun chooseSatelliteBands(scene:org.json.JSONObject, si:Int) {
@@ -3310,6 +3348,39 @@ class MainActivity : Activity() {
             require(second != null) { "Select the second input layer" }
             VectorAnalysis.intersect(input, second)
         }
+    }
+
+
+    private fun rasterCompositeDialog() {
+        if(rasters.size<3) { message("Load at least three single-band rasters (Red, Green and Blue) first."); return }
+        val available=rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        if(available.size<3) { message("At least three available raster source files are required."); return }
+        fun selector(defaultIndex:Int):Spinner {
+            val s=Spinner(this)
+            s.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,available.map { it.name })
+            s.setSelection(defaultIndex.coerceIn(0,available.lastIndex))
+            return s
+        }
+        val red=selector(0); val green=selector(1); val blue=selector(2)
+        val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),dp(8)) }
+        fun addBand(label:String, spinner:Spinner) {
+            panel.addView(TextView(this).apply { text=label; textSize=12f; setTextColor(uiMuted); setPadding(0,dp(7),0,dp(3)) })
+            panel.addView(spinner,LinearLayout.LayoutParams(-1,dp(42)))
+        }
+        addBand("RED CHANNEL",red); addBand("GREEN CHANNEL",green); addBand("BLUE CHANNEL",blue)
+        panel.addView(TextView(this).apply {
+            text="Creates a 3-band RGB GeoTIFF. Inputs are aligned to the Red raster grid; use matching scenes and resolutions for best results."
+            textSize=10f; setTextColor(uiMuted); setPadding(0,dp(10),0,dp(4))
+        })
+        AlertDialog.Builder(this).setTitle("Raster Band Composite (RGB)").setView(panel)
+            .setNegativeButton("Cancel",null).setPositiveButton("Create composite") { _,_ ->
+                val selections=listOf(red.selectedItemPosition,green.selectedItemPosition,blue.selectedItemPosition)
+                if(selections.distinct().size!=3) { message("Choose three different raster layers."); return@setPositiveButton }
+                val rr=available[selections[0]]; val gg=available[selections[1]]; val bb=available[selections[2]]
+                runRasterJob("RGB_Band_Composite","tif") { output ->
+                    PythonEngine.rasterComposite(this,rr.sourcePath,gg.sourcePath,bb.sourcePath,output.absolutePath)
+                }
+            }.show()
     }
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
