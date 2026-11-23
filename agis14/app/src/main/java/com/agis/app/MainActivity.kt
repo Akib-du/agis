@@ -474,7 +474,10 @@ class MainActivity : Activity() {
     )) {
         when (it) {
             0 -> buffer(); 1 -> clip(); 2 -> merge()
-            3, 4, 5, 6 -> message("Raster files can now be displayed as georeferenced overlays. Raster Calculator, Raster Clip, Raster-to-Polygon and Polygon-to-Raster processing are not implemented in this build.")
+            3 -> rasterToolbox()
+            4 -> rasterToolbox()
+            5 -> rasterToPolygonTool()
+            6 -> vectorToRasterTool()
             7 -> saveKml(); 8 -> openData(); 9 -> reproject()
         }
     }
@@ -1280,15 +1283,167 @@ class MainActivity : Activity() {
     }
 
     private fun rasterExpression(raster: GisRasterLayer) {
-        val expression = EditText(this).apply { setText("A * 1.0"); hint = "Expression using A (band 1)" }
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 8, 16, 4) }
-        panel.addView(TextView(this).apply { text = "Use A for band 1. Examples: A * 0.0001, (A - 0.2) / (A + 0.2), A > 0.3"; textSize = 12f })
-        panel.addView(expression)
-        AlertDialog.Builder(this).setTitle("Raster Calculator").setView(panel)
-            .setPositiveButton("Run") { _, _ -> runRasterJob("Raster_Calculator", "tif") { output ->
-                PythonEngine.rasterCalculator(this, raster.sourcePath, expression.text.toString(), output.absolutePath)
-            } }.setNegativeButton("Cancel", null).show()
+        if (rasters.isEmpty()) { message("Load at least one raster first"); return }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 8, 16, 8)
+        }
+        fun heading(label: String) {
+            panel.addView(TextView(this).apply {
+                text = label; textSize = 13f; setTextColor(0xff24445f.toInt())
+                setPadding(0, 12, 0, 5); typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+        }
+        heading("INPUT RASTERS  •  choose a dataset and band for each variable")
+        val rasterNames = rasters.map { it.name }
+        val rows = linkedMapOf<String, Pair<Spinner, EditText>>()
+        val rowContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (i in 0 until minOf(8, rasters.size.coerceAtLeast(3))) {
+            val variable = ('A'.code + i).toChar().toString()
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply {
+                text = variable; textSize = 15f; typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(0xff1677bd.toInt()); gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(dp(34), dp(46)))
+            val spinner = Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, rasterNames)
+                val preferred = when {
+                    variable == "A" -> rasters.indexOf(raster).coerceAtLeast(0)
+                    i < rasters.size -> i
+                    else -> 0
+                }
+                setSelection(preferred)
+            }
+            row.addView(spinner, LinearLayout.LayoutParams(0, dp(48), 1f))
+            val band = EditText(this).apply {
+                setText("1"); hint = "Band"; textSize = 13f
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                gravity = Gravity.CENTER
+                setPadding(4, 2, 4, 2)
+            }
+            row.addView(band, LinearLayout.LayoutParams(dp(62), dp(48)))
+            rowContainer.addView(row)
+            rows[variable] = spinner to band
+        }
+        panel.addView(rowContainer)
+        heading("EXPRESSION  •  use A, B, C... and functions below")
+        val expression = EditText(this).apply {
+            setText(if (rasters.size >= 2) "(A - B) / (A + B)" else "A * 1.0")
+            hint = "(A - B) / (A + B)"
+            textSize = 14f
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 4
+            maxLines = 7
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setPadding(12, 10, 12, 10)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xfff1f5f8.toInt()); cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), 0xffaab9c6.toInt())
+            }
+        }
+        panel.addView(expression, LinearLayout.LayoutParams(-1, dp(112)))
+        heading("FUNCTIONS")
+        val categories = listOf("Math", "Trigonometry", "Conditional", "Boolean / Comparison", "Raster / NoData")
+        val functionSets = mapOf(
+            "Math" to listOf("sqrt()", "log()", "log10()", "exp()", "abs()", "power(,)", "minimum(,)", "maximum(,)", "floor()", "ceil()", "round()"),
+            "Trigonometry" to listOf("sin()", "cos()", "tan()", "arcsin()", "arccos()", "arctan()", "sinh()", "cosh()"),
+            "Conditional" to listOf("Con(,,)", "where(,,)", "clip(,,)"),
+            "Boolean / Comparison" to listOf(">", ">=", "<", "<=", "==", "!=", "&", "|"),
+            "Raster / NoData" to listOf("IsNull()", "isnull()")
+        )
+        val functionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val categorySpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, categories)
+        }
+        functionRow.addView(categorySpinner, LinearLayout.LayoutParams(-1, dp(46)))
+        panel.addView(functionRow)
+        val functionButtons = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(functionButtons)
+        fun insertAtCursor(value: String) {
+            val start = expression.selectionStart.coerceAtLeast(0)
+            val end = expression.selectionEnd.coerceAtLeast(start)
+            expression.text.replace(start, end, value)
+            val cursor = start + value.length
+            expression.setSelection(cursor.coerceAtMost(expression.text.length))
+            expression.requestFocus()
+        }
+        fun refreshFunctions(category: String) {
+            functionButtons.removeAllViews()
+            val items = functionSets[category] ?: emptyList()
+            items.chunked(3).forEach { group ->
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                group.forEach { item ->
+                    val button = TextView(this).apply {
+                        text = item; textSize = 12f; gravity = Gravity.CENTER
+                        setTextColor(0xff173b59.toInt()); setPadding(8, 9, 8, 9)
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(0xffe5edf4.toInt()); cornerRadius = dp(5).toFloat()
+                        }
+                        setOnClickListener { insertAtCursor(item) }
+                    }
+                    line.addView(button, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                        setMargins(3, 3, 3, 3)
+                    })
+                }
+                functionButtons.addView(line)
+            }
+        }
+        categorySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshFunctions(categories[position])
+            }
+        }
+        refreshFunctions(categories.first())
+        heading("OPERATORS")
+        val operators = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        listOf("+", "-", "*", "/", "**", "(", ")", ">", ">=", "&", "|").forEach { op ->
+            val button = TextView(this).apply {
+                text = op; textSize = 13f; gravity = Gravity.CENTER
+                setTextColor(0xff173b59.toInt()); setPadding(7, 9, 7, 9)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xffe5edf4.toInt()); cornerRadius = dp(5).toFloat()
+                }
+                setOnClickListener { insertAtCursor(op) }
+            }
+            operators.addView(button, LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(2, 2, 2, 2) })
+        }
+        panel.addView(operators)
+        heading("SYNTAX & EXAMPLES")
+        panel.addView(TextView(this).apply {
+            text = "NDVI: (A - B) / (A + B)\nEVI: 2.5 * ((A - B) / (A + 6 * B - 7.5 * C + 1))\nThreshold: Con(A > 0.3, 1, 0)\nNoData test: IsNull(A)\nInputs must share the same CRS, cell size, extent and pixel alignment."
+            textSize = 11f; setTextColor(0xff526779.toInt); setPadding(4, 4, 4, 8)
+        })
+        heading("OUTPUT")
+        val outputName = EditText(this).apply { setText("Raster_Calculator"); hint = "Output raster name" }
+        panel.addView(outputName)
+        val scroll = ScrollView(this).apply { addView(panel) }
+        AlertDialog.Builder(this).setTitle("Raster Calculator • Map Algebra").setView(scroll)
+            .setPositiveButton("Run") { _, _ ->
+                try {
+                    val inputs = JSONObject()
+                    rows.forEach { (key, controls) ->
+                        val selected = rasters[controls.first.selectedItemPosition]
+                        val bandNumber = controls.second.text.toString().toIntOrNull() ?: 1
+                        if (key == "A" || controls.first.selectedItemPosition != 0 ||
+                            controls.second.text.toString() != "1") {
+                            inputs.put(key, JSONObject().put("path", selected.sourcePath).put("band", bandNumber))
+                        }
+                    }
+                    val expr = expression.text.toString().trim()
+                    if (expr.isBlank()) { message("Enter a raster expression"); return@setPositiveButton }
+                    runRasterJob(outputName.text.toString().ifBlank { "Raster_Calculator" }, "tif") { output ->
+                        PythonEngine.rasterCalculatorMulti(this, inputs.toString(), expr, output.absolutePath)
+                    }
+                } catch (e: Exception) {
+                    message("Raster Calculator input error: ${e.message}")
+                }
+            }.setNegativeButton("Cancel", null).show()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun rasterReprojectDialog(raster: GisRasterLayer) {
         val crs = EditText(this).apply { setText("EPSG:32646"); hint = "Target CRS, e.g. EPSG:4326" }
