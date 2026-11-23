@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <gdal_priv.h>
+#include <gdal_utils.h>
+#include <cpl_string.h>
 #include <ogrsf_frmts.h>
 #include <cpl_conv.h>
 #include <string>
@@ -264,4 +266,117 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         << "],\"topRight\":[" << lon[1] << "," << lat[1] << "],\"bottomRight\":[" << lon[2] << "," << lat[2]
         << "],\"bottomLeft\":[" << lon[3] << "," << lat[3] << "]}";
     return env->NewStringUTF(out.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_agis_app_GdalEngine_nativeConvertVector(JNIEnv* env, jobject,
+                                                  jstring jinput, jstring joutput,
+                                                  jstring jdriver, jstring jlayerName) {
+    const std::string input = jstringValue(env, jinput);
+    const std::string output = jstringValue(env, joutput);
+    const std::string driverName = jstringValue(env, jdriver);
+    const std::string layerName = jstringValue(env, jlayerName);
+    GDALAllRegister();
+    CPLErrorReset();
+    GDALDataset* source = static_cast<GDALDataset*>(GDALOpenEx(input.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
+    if (!source) return env->NewStringUTF(("ERROR: Cannot open input vector: " + std::string(CPLGetLastErrorMsg())).c_str());
+    GDALDriver* driver = GetGDALDriverManager()->GetDriverByName(driverName.c_str());
+    if (!driver) { GDALClose(source); return env->NewStringUTF(("ERROR: GDAL driver unavailable: " + driverName).c_str()); }
+    if (!driver->GetMetadataItem(GDAL_DCAP_CREATE)) {
+        GDALClose(source);
+        return env->NewStringUTF(("ERROR: " + driverName + " driver does not support dataset creation.").c_str());
+    }
+    GDALDataset* destination = driver->Create(output.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
+    if (!destination) {
+        std::string error = "ERROR: Could not create output dataset: " + std::string(CPLGetLastErrorMsg());
+        GDALClose(source); return env->NewStringUTF(error.c_str());
+    }
+    int copied = 0;
+    for (int i = 0; i < source->GetLayerCount(); ++i) {
+        OGRLayer* inputLayer = source->GetLayer(i);
+        if (!inputLayer) continue;
+        const char* requestedName = (source->GetLayerCount() == 1) ? layerName.c_str() : inputLayer->GetName();
+        OGRLayer* outputLayer = destination->CopyLayer(inputLayer, requestedName, nullptr);
+        if (!outputLayer) {
+            std::string error = "ERROR: Failed to write layer " + std::string(requestedName) + ": " + CPLGetLastErrorMsg();
+            GDALClose(destination); GDALClose(source); return env->NewStringUTF(error.c_str());
+        }
+        ++copied;
+    }
+    GDALClose(destination); GDALClose(source);
+    if (copied == 0) return env->NewStringUTF("ERROR: No vector layers were exported.");
+    std::ostringstream result;
+    result << "Exported " << copied << " layer(s) using " << driverName << " to " << output;
+    return env->NewStringUTF(result.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_agis_app_GdalEngine_nativeRasterTool(JNIEnv* env, jobject,
+                                               jstring jinput, jstring joutput,
+                                               jstring joperation, jstring jparameters) {
+    const std::string input = jstringValue(env, jinput);
+    const std::string output = jstringValue(env, joutput);
+    const std::string operation = jstringValue(env, joperation);
+    const std::string parameters = jstringValue(env, jparameters);
+    GDALAllRegister();
+    CPLErrorReset();
+    GDALDataset* source = static_cast<GDALDataset*>(GDALOpenEx(input.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
+    if (!source) return env->NewStringUTF(("ERROR: Cannot open raster: " + std::string(CPLGetLastErrorMsg())).c_str());
+    if (operation == "stats") {
+        std::ostringstream result;
+        result << "Raster: " << source->GetRasterXSize() << " x " << source->GetRasterYSize()
+               << " pixels\nBands: " << source->GetRasterCount() << "\n";
+        for (int i = 1; i <= source->GetRasterCount(); ++i) {
+            double min = 0, max = 0, mean = 0, stddev = 0;
+            GDALRasterBand* band = source->GetRasterBand(i);
+            if (band->ComputeRasterStatistics(FALSE, &min, &max, &mean, &stddev, nullptr, nullptr) != CE_None) {
+                GDALClose(source); return env->NewStringUTF(("ERROR: Statistics failed for band " + std::to_string(i)).c_str());
+            }
+            result << "Band " << i << " (" << GDALGetDataTypeName(band->GetRasterDataType())
+                   << ") min=" << min << " max=" << max << " mean=" << mean << " stddev=" << stddev << "\n";
+        }
+        GDALClose(source);
+        return env->NewStringUTF(result.str().c_str());
+    }
+    char** args = nullptr;
+    args = CSLAddString(args, "-of");
+    if (operation == "convert") {
+        args = CSLAddString(args, parameters.c_str());
+    } else {
+        args = CSLAddString(args, "GTiff");
+        if (operation == "clip") {
+            std::vector<std::string> values;
+            std::stringstream stream(parameters); std::string item;
+            while (std::getline(stream, item, ',')) values.push_back(item);
+            if (values.size() != 4) { CSLDestroy(args); GDALClose(source); return env->NewStringUTF("ERROR: Clip requires ULX, ULY, LRX, LRY."); }
+            args = CSLAddString(args, "-projwin");
+            for (const auto& value : values) args = CSLAddString(args, value.c_str());
+        } else if (operation == "resample") {
+            std::vector<std::string> values;
+            std::stringstream stream(parameters); std::string item;
+            while (std::getline(stream, item, ',')) values.push_back(item);
+            if (values.size() < 2) { CSLDestroy(args); GDALClose(source); return env->NewStringUTF("ERROR: Resample requires output width and height."); }
+            args = CSLAddString(args, "-outsize");
+            args = CSLAddString(args, values[0].c_str());
+            args = CSLAddString(args, values[1].c_str());
+            args = CSLAddString(args, "-r");
+            args = CSLAddString(args, values.size() > 2 ? values[2].c_str() : "bilinear");
+        } else {
+            CSLDestroy(args); GDALClose(source);
+            return env->NewStringUTF("ERROR: Unsupported raster operation.");
+        }
+    }
+    GDALTranslateOptions* options = GDALTranslateOptionsNew(args, nullptr);
+    CSLDestroy(args);
+    if (!options) { GDALClose(source); return env->NewStringUTF("ERROR: Could not prepare raster processing options."); }
+    int usageError = FALSE;
+    GDALDataset* result = static_cast<GDALDataset*>(GDALTranslate(output.c_str(), source, options, &usageError));
+    GDALTranslateOptionsFree(options);
+    GDALClose(source);
+    if (!result || usageError) {
+        if (result) GDALClose(result);
+        return env->NewStringUTF(("ERROR: Raster processing failed: " + std::string(CPLGetLastErrorMsg())).c_str());
+    }
+    GDALClose(result);
+    return env->NewStringUTF(("Raster output written: " + output).c_str());
 }
