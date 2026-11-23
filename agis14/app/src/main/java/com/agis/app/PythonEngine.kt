@@ -95,7 +95,6 @@ object PythonEngine {
         return Python.getInstance().getModule("agis_runtime")
             .callAttr("export_vector_geojson", geojson, name, outputDir, format).toString()
     }
-}
 
     fun rasterClipByLayer(context: Context, input: String, output: String,
                           geoJson: String, mode: String): String {
@@ -103,3 +102,10 @@ object PythonEngine {
         return Python.getInstance().getModule("agis_runtime")
             .callAttr("raster_clip_by_geojson", input, output, geoJson, mode).toString()
     }
+
+    fun rasterCalculatorMulti(context: Context, inputsJson: String, expression: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_calculator_multi", inputsJson, expression, output).toString()
+    }
+}
