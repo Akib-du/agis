@@ -1227,7 +1227,7 @@ class MainActivity : Activity() {
                 if (mode == "DragVertex") {
                     val nearest = original.coordinates.mapIndexed { index, coordinate ->
                         val screen = projection.toScreenLocation(LatLng(coordinate.y, coordinate.x))
-                        Triple(index, kotlin.math.hypot((screen.x - event.x).toDouble(), (screen.y - event.y).toDouble()))
+                        Pair(index, kotlin.math.hypot((screen.x - event.x).toDouble(), (screen.y - event.y).toDouble()))
                     }.minByOrNull { it.second }
                     if (nearest == null || nearest.second > 34.0) return false
                     dragHandleIndex = nearest.first
