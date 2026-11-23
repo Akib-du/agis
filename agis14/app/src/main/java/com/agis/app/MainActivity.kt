@@ -1056,25 +1056,60 @@ class MainActivity : Activity() {
             rasterStyleIds[raster.id] = sourceId to layerId
         }
         layers.forEachIndexed { i, layer ->
-            val sourceId = "agis_vector_source_$i"; val fillId = "agis_vector_fill_$i"; val lineId = "agis_vector_line_$i"; val pointId = "agis_vector_point_$i"
-            runCatching { style.removeLayer(pointId) }; runCatching { style.removeLayer(lineId) }; runCatching { style.removeLayer(fillId) }; runCatching { style.removeSource(sourceId) }
+            val sourceId = "agis_vector_source_$i"
+            val fillId = "agis_vector_fill_$i"
+            val lineId = "agis_vector_line_$i"
+            val pointSourceId = "agis_vector_point_source_$i"
+            val pointId = "agis_vector_point_$i"
+
+            // Remove all previous render layers/sources before rebuilding this vector layer.
+            runCatching { style.removeLayer(pointId) }
+            runCatching { style.removeLayer(lineId) }
+            runCatching { style.removeLayer(fillId) }
+            runCatching { style.removeSource(pointSourceId) }
+            runCatching { style.removeSource(sourceId) }
             if (!layer.visible) return@forEachIndexed
+
             val source = GeoJsonSource(sourceId, FeatureCollection.fromJson(GeoJson.encode(layer)))
             style.addSource(source)
             val sym = layer.symbology
             val fillColorExpression = vectorColorExpression(layer, sym.fillColor)
             val lineColorExpression = vectorColorExpression(layer, sym.lineColor)
-            val pointColorExpression = vectorColorExpression(layer, sym.pointColor)
+
+            // Polygon and line layers contain only their actual geometry. Do not attach a
+            // CircleLayer to this source: vertex coordinates must never be shown as point markers.
             style.addLayer(FillLayer(fillId, sourceId).withProperties(
                 PropertyFactory.fillColor(fillColorExpression), PropertyFactory.fillOpacity(sym.opacity),
                 PropertyFactory.fillOutlineColor(sym.outlineColor)))
             style.addLayer(LineLayer(lineId, sourceId).withProperties(
                 PropertyFactory.lineColor(lineColorExpression), PropertyFactory.lineWidth(sym.lineWidth),
                 PropertyFactory.lineOpacity(sym.opacity)))
-            style.addLayer(CircleLayer(pointId, sourceId).withProperties(
-                PropertyFactory.circleColor(pointColorExpression), PropertyFactory.circleRadius(sym.pointSize),
-                PropertyFactory.circleOpacity(sym.opacity), PropertyFactory.circleStrokeColor(sym.outlineColor),
-                PropertyFactory.circleStrokeWidth(1.2f)))
+
+            // Render circles only for real Point/MultiPoint features in a separate source.
+            val pointFeatures = layer.features.filter {
+                it.geometry is org.locationtech.jts.geom.Point ||
+                    it.geometry is org.locationtech.jts.geom.MultiPoint
+            }
+            if (pointFeatures.isNotEmpty()) {
+                val pointOnlyLayer = GisLayer(
+                    id = layer.id,
+                    name = layer.name + "_points",
+                    geometryType = "Point",
+                    features = pointFeatures.toMutableList(),
+                    visible = layer.visible,
+                    crs = layer.crs,
+                    symbology = layer.symbology
+                )
+                style.addSource(GeoJsonSource(
+                    pointSourceId,
+                    FeatureCollection.fromJson(GeoJson.encode(pointOnlyLayer))
+                ))
+                val pointColorExpression = vectorColorExpression(layer, sym.pointColor)
+                style.addLayer(CircleLayer(pointId, pointSourceId).withProperties(
+                    PropertyFactory.circleColor(pointColorExpression), PropertyFactory.circleRadius(sym.pointSize),
+                    PropertyFactory.circleOpacity(sym.opacity), PropertyFactory.circleStrokeColor(sym.outlineColor),
+                    PropertyFactory.circleStrokeWidth(1.2f)))
+            }
         }
         runCatching { style.removeLayer("agis_selected_line"); style.removeLayer("agis_selected_fill"); style.removeSource("agis_selected_source") }
         runCatching { style.removeLayer("agis_vertex_handles"); style.removeSource("agis_vertex_handles_source") }
