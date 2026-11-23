@@ -2768,59 +2768,163 @@ class MainActivity : Activity() {
     }
 
     private fun showPythonWindow() {
+        val layerItems = mutableListOf<Triple<String, String, String>>()
+        fun syncPythonLayers() {
+            layerItems.clear()
+            val vectorDir = File(cacheDir, "python_layers").apply { mkdirs() }
+            rasters.forEach { raster ->
+                val path = raster.sourcePath.ifBlank { raster.pngPath }
+                if (path.isNotBlank()) layerItems.add(Triple(raster.name, "Raster", path).let { Triple(it.first, it.second, it.third) })
+            }
+            layers.forEach { layer ->
+                val file = File(vectorDir, "${layer.id}.geojson")
+                runCatching { file.writeText(GeoJson.encode(layer), Charsets.UTF_8) }
+                if (file.exists()) layerItems.add(Triple(layer.name, "Vector", file.absolutePath))
+            }
+            val payload = org.json.JSONArray()
+            rasters.forEach { raster ->
+                val path = raster.sourcePath.ifBlank { raster.pngPath }
+                if (path.isNotBlank()) payload.put(JSONObject()
+                    .put("id", raster.id).put("name", raster.name).put("type", "Raster")
+                    .put("path", path).put("crs", ""))
+            }
+            layers.forEach { layer ->
+                val file = File(vectorDir, "${layer.id}.geojson")
+                if (file.exists()) payload.put(JSONObject()
+                    .put("id", layer.id).put("name", layer.name).put("type", "Vector")
+                    .put("path", file.absolutePath).put("crs", layer.crs)
+                    .put("geometry_type", layer.geometryType))
+            }
+            PythonEngine.setPythonLayers(this, payload.toString())
+        }
+
+        syncPythonLayers()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(0xff1f2b38.toInt())
         }
         panel.addView(TextView(this).apply {
-            text = "Embedded Python • persistent session\nUse NumPy, Rasterio and GDAL/OGR imports in your code."
+            text = "Python 3.13 • persistent session • NumPy, Pandas, Matplotlib, GDAL/OGR, Rasterio"
             textSize = 11f; setTextColor(uiMuted); setPadding(0, 0, 0, dp(7))
         })
         val editor = EditText(this).apply {
-            setText("# aGIS Python Window\nimport numpy as np\nprint('Python is ready')\n")
+            setText("# aGIS Python Window\nimport numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\nfrom osgeo import gdal, ogr\nimport rasterio\n")
             textSize = 13f; setTextColor(0xffe5edf4.toInt()); setHintTextColor(uiMuted)
-            gravity = Gravity.TOP or Gravity.START; minLines = 8; maxLines = 16
+            typeface = android.graphics.Typeface.MONOSPACE
+            gravity = Gravity.TOP or Gravity.START; minLines = 8; maxLines = 18
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setPadding(dp(9), dp(8), dp(9), dp(8))
             background = rounded(0xff17222d.toInt(), dp(6))
         }
-        panel.addView(editor, LinearLayout.LayoutParams(-1, dp(220)))
-        panel.addView(TextView(this).apply {
-            text = "OUTPUT"; textSize = 10f; setTypeface(null, 1)
-            setTextColor(0xff83b9df.toInt()); setPadding(0, dp(9), 0, dp(4))
-        })
+        panel.addView(editor, LinearLayout.LayoutParams(-1, dp(230)))
+
         val output = TextView(this).apply {
             text = "Output will appear here."; textSize = 11f
             setTextColor(uiText); setPadding(dp(8), dp(7), dp(8), dp(7))
             setTextIsSelectable(true); setBackgroundColor(0xff17222d.toInt())
         }
-        panel.addView(ScrollView(this).apply { addView(output) },
-            LinearLayout.LayoutParams(-1, dp(110)))
-        val dialog = AlertDialog.Builder(this).setTitle("Python Window").setView(panel)
-            .setNegativeButton("Close", null).create()
+        val outputScroll = ScrollView(this).apply { addView(output) }
+        panel.addView(TextView(this).apply {
+            text = "OUTPUT"; textSize = 10f; setTypeface(null, 1)
+            setTextColor(0xff83b9df.toInt()); setPadding(0, dp(9), 0, dp(4))
+        })
+        panel.addView(outputScroll, LinearLayout.LayoutParams(-1, dp(100)))
+        val plotPreview = ImageView(this).apply {
+            visibility = View.GONE
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(0xff17222d.toInt())
+        }
+        panel.addView(plotPreview, LinearLayout.LayoutParams(-1, dp(210)))
+
+        fun insertAtCursor(value: String) {
+            val startPos = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
+            val endPos = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(startPos)
+            editor.text.replace(startPos, endPos, value)
+            editor.setSelection(startPos + value.length)
+            editor.requestFocus()
+        }
+        fun showLayerSuggestions() {
+            syncPythonLayers()
+            if (layerItems.isEmpty()) {
+                message("No raster or vector layers are currently available in Contents.")
+                return
+            }
+            val list = ListView(this).apply {
+                divider = android.graphics.drawable.ColorDrawable(0xff405365.toInt())
+                dividerHeight = dp(1)
+                adapter = object : android.widget.BaseAdapter() {
+                    override fun getCount() = layerItems.size
+                    override fun getItem(position: Int) = layerItems[position]
+                    override fun getItemId(position: Int) = position.toLong()
+                    override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup?): View {
+                        val item = layerItems[position]
+                        return (convertView as? TextView ?: TextView(this@MainActivity).apply {
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                            setTextColor(Color.WHITE); textSize = 13f
+                        }).apply { text = (if (item.second == "Raster") "▧  " else "▤  ") + item.first + "  •  " + item.second }
+                    }
+                }
+                setOnItemClickListener { _, _, position, _ ->
+                    val item = layerItems[position]
+                    val id = if (item.second == "Raster") rasters.firstOrNull { it.name == item.first && (it.sourcePath.ifBlank { it.pngPath }) == item.third }?.id
+                        else layers.firstOrNull { it.name == item.first && File(File(cacheDir, "python_layers"), "${it.id}.geojson").absolutePath == item.third }?.id
+                    if (id != null) insertAtCursor("agis.get_layer(${JSONObject.quote(item.first)}, layer_id=${JSONObject.quote(id)})")
+                    else insertAtCursor("agis.get_layer(${JSONObject.quote(item.first)})")
+                    (tag as? AlertDialog)?.dismiss()
+                }
+            }
+            val dialog = AlertDialog.Builder(this).setTitle("Insert Contents Layer")
+                .setView(list.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(300)) })
+                .setNegativeButton("Close", null).create()
+            list.tag = dialog
+            dialog.show()
+            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(420))
+        }
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
         }
-        actions.addView(smallButton("Clear output") { output.text = "" })
+        actions.addView(smallButton("Insert Layer") { showLayerSuggestions() })
+        actions.addView(smallButton("Clear output") { output.text = ""; plotPreview.setImageDrawable(null); plotPreview.visibility = View.GONE })
         actions.addView(smallButton("Run") {
+            syncPythonLayers()
             val code = editor.text.toString()
             output.text = "Running…"
+            plotPreview.visibility = View.GONE
             status.text = "Python code executing…"
             Thread {
                 val result = runCatching { PythonEngine.executePython(this, code) }
-                    .getOrElse { "Python error: ${it.javaClass.simpleName}: ${it.message}" }
+                    .getOrElse { PythonEngine.PythonRunResult("Python error: ${it.javaClass.simpleName}: ${it.message}", null) }
+                val bitmap = result.plotPath?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
                 runOnUiThread {
-                    output.text = result
-                    status.text = if (result.startsWith("Traceback")) "Python execution failed" else "Python execution finished"
+                    output.text = result.output
+                    if (bitmap != null) {
+                        plotPreview.setImageBitmap(bitmap)
+                        plotPreview.visibility = View.VISIBLE
+                    } else {
+                        plotPreview.setImageDrawable(null)
+                        plotPreview.visibility = View.GONE
+                    }
+                    status.text = if (result.output.startsWith("Traceback")) "Python execution failed" else "Python execution finished"
                 }
             }.start()
         })
         panel.addView(actions, LinearLayout.LayoutParams(-1, dp(44)))
+        val dialog = AlertDialog.Builder(this).setTitle("Python Window").setView(panel)
+            .setNegativeButton("Close", null).create()
         dialog.show()
         dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92).toInt(), -2)
+        editor.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == android.view.KeyEvent.KEYCODE_SPACE &&
+                event.isCtrlPressed && event.action == android.view.KeyEvent.ACTION_DOWN) {
+                showLayerSuggestions()
+                true
+            } else false
+        }
     }
 
     private fun rasterExpression(raster: GisRasterLayer) {
