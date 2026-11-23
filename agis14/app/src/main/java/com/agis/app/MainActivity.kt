@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private val rasters = mutableListOf<GisRasterLayer>()
     private var active = 0
     private lateinit var contents: LinearLayout
+    private lateinit var ribbonActions: LinearLayout
     private lateinit var status: TextView
     private lateinit var coordinateReadout: TextView
     private var mode: String? = null
@@ -165,21 +166,20 @@ class MainActivity : Activity() {
             textSize = 10f; setTextColor(0xff56615b.toInt()); setPadding(9, 4, 9, 4); setBackgroundColor(Color.WHITE)
         }
         root.addView(status)
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(Color.WHITE) }
-        listOf("Map", "Layers", "Tools", "Layout", "Edit").forEach { tab ->
-            footer.addView(TextView(this).apply {
-                text = tab; textSize = 12f; gravity = Gravity.CENTER
-                setTextColor(if (tab == "Layers") 0xff176b4b.toInt() else 0xff4f5853.toInt())
-                setPadding(4, 11, 4, 11)
-                setOnClickListener {
-                    when (tab) {
-                        "Map" -> mapMenu(); "Layers" -> showContents(); "Tools" -> analysisMenu()
-                        "Layout" -> showLayout(); "Edit" -> editMenu()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, 43, 1f))
+        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffedf3ef.toInt()) }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        listOf("Map", "Project", "View", "Insert", "Analysis", "Edit", "Layout").forEach { tab ->
+            tabs.addView(TextView(this).apply {
+                text = tab; textSize = 12f; gravity = Gravity.CENTER; setTypeface(null, 1)
+                setTextColor(0xff176b4b.toInt()); setPadding(12, 10, 12, 10)
+                setOnClickListener { buildRibbon(tab) }
+            }, LinearLayout.LayoutParams(-2, 42))
         }
-        root.addView(footer)
+        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }, LinearLayout.LayoutParams(-1, 42))
+        ribbonActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(5, 3, 5, 3) }
+        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(ribbonActions) }, LinearLayout.LayoutParams(-1, 46))
+        root.addView(ribbon)
+        buildRibbon("Map")
         setContentView(root)
 
         mapView.onCreate(savedInstanceState)
@@ -196,7 +196,7 @@ class MainActivity : Activity() {
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
-                        else -> identify(p)
+                        else -> Unit
                     }
                     true
                 }
@@ -214,7 +214,9 @@ class MainActivity : Activity() {
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
         text = label; textSize = 9.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
         setPadding(7, 6, 7, 6); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 34).apply { setMargins(2, 2, 2, 2) }
+        minWidth = 76
+        minHeight = 40
+        layoutParams = LinearLayout.LayoutParams(-2, 40).apply { setMargins(3, 2, 3, 2) }
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
@@ -223,6 +225,46 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(36, height).apply { setMargins(1, 1, 1, 1) }
     }
 
+    private fun buildRibbon(tab: String) {
+        ribbonActions.removeAllViews()
+        fun add(label: String, action: () -> Unit) { ribbonActions.addView(smallButton(label, action)) }
+        when (tab) {
+            "Map" -> {
+                add("OpenStreetMap") { setBasemap("OpenStreetMap") }; add("Satellite") { setBasemap("Satellite imagery") }
+                add("No basemap") { setBasemap("None") }; add("Identify") { mode = "Identify"; status.text = "Identify mode • tap a feature" }
+                add("Select") { mode = "Select"; status.text = "Select mode • tap a feature to edit" }
+                add("My location") { currentLocation() }; add("Map properties") { mapProperties() }
+            }
+            "Project" -> {
+                add("Open data") { openData() }; add("Open GDB folder") { openGdbFolder() }
+                add("Open project") { openProject() }; add("Save project") { saveProject() }
+                add("New project") { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }
+                add("Export GeoJSON") { saveGeoJson() }
+            }
+            "View" -> {
+                add("Zoom in") { map?.animateCamera(CameraUpdateFactory.zoomIn()) }; add("Zoom out") { map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+                add("Show layers") { showContents() }; add("GDAL status") { message(GdalEngine.status()) }
+                add("Python status") { message(PythonEngine.numpyStatus(this)) }
+            }
+            "Insert" -> {
+                add("New point layer") { pendingSketchType = "Point"; createLayer() }; add("New line layer") { pendingSketchType = "Line"; createLayer() }
+                add("New polygon layer") { pendingSketchType = "Polygon"; createLayer() }; add("Draw point") { beginSketch("Point") }
+                add("Draw line") { beginSketch("Line") }; add("Draw polygon") { beginSketch("Polygon") }; add("Placemark") { placemarkMenu() }
+            }
+            "Analysis" -> {
+                add("Buffer") { buffer() }; add("Clip") { clip() }; add("Merge") { merge() }; add("Reproject") { reproject() }
+                add("Raster tools") { message("Raster Calculator and raster conversion tools are not implemented in this build.") }
+            }
+            "Edit" -> {
+                add("Attribute table") { showTable() }; add("Create layer") { createLayer() }; add("Add field") { addField() }
+                add("Edit selected") { editSelectedFeature() }; add("Delete selected") { deleteSelectedFeature() }
+                add("Delete feature") { deleteFeature() }; add("Finish sketch") { finishSketch() }
+                add("Undo vertex") { if (sketch.isNotEmpty()) { sketch.removeAt(sketch.lastIndex); status.text = "Last vertex removed" } }
+                add("Cancel sketch") { sketch.clear(); mode = null; status.text = "Sketch cancelled" }
+            }
+            "Layout" -> add("Open layout designer") { showLayout() }
+        }
+    }
     private fun menu(title: String, items: List<String>, action: (Int) -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setItems(items.toTypedArray()) { _, index -> action(index) }.show()
     }
@@ -562,17 +604,51 @@ class MainActivity : Activity() {
 
     private fun importGdbTree(treeUri: Uri) {
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: error("Could not open the selected folder")
-        val rootName = rootDoc.name ?: "FileGeodatabase"
-        status.text = "Copying selected geodatabase folder into app storage…"
+        val rootName = rootDoc.name ?: "Selected folder"
+        status.text = "Copying selected folder and searching for File Geodatabases…"
         Thread {
             try {
                 val target = File(cacheDir, "gdb_${System.currentTimeMillis()}").apply { mkdirs() }
                 val copied = copyDocumentTree(rootDoc, target)
-                val gdb = if (copied.isDirectory && copied.name.endsWith(".gdb", true)) copied
-                    else copied.walkTopDown().firstOrNull { it.isDirectory && it.name.endsWith(".gdb", true) } ?: copied
-                runOnUiThread { importOgrDataset(gdb.absolutePath, rootName) }
-            } catch (e: Exception) { runOnUiThread { message("Could not copy File Geodatabase: ${e.message}") } }
+                val folders = if (copied.isDirectory && copied.name.endsWith(".gdb", true)) listOf(copied)
+                    else copied.walkTopDown().filter { it.isDirectory && it.name.endsWith(".gdb", true) }.toList()
+                val valid = folders.filter { folder -> folder.walkTopDown().any { it.isFile && it.name.endsWith(".gdbtable", true) } }
+                if (valid.isEmpty()) {
+                    runOnUiThread { message("No valid File Geodatabase found inside $rootName. Select a parent folder containing one or more complete .gdb folders.") }
+                    return@Thread
+                }
+                importAllGdbLayers(valid)
+            } catch (e: Exception) { runOnUiThread { message("Could not copy/search File Geodatabase folder: ${e.message}") } }
         }.start()
+    }
+
+    private fun importAllGdbLayers(gdbFolders: List<File>) {
+        val imported = mutableListOf<GisLayer>()
+        val failures = mutableListOf<String>()
+        var discovered = 0
+        gdbFolders.forEachIndexed { folderIndex, gdb ->
+            runOnUiThread { status.text = "Scanning GDB ${folderIndex + 1}/${gdbFolders.size}: ${gdb.name}" }
+            val names = GdalEngine.vectorLayers(gdb.absolutePath)
+            if (names.isEmpty()) failures.add("${gdb.name}: GDAL returned no readable vector layers")
+            else {
+                discovered += names.size
+                names.forEachIndexed { index, layerName ->
+                    runOnUiThread { status.text = "Importing ${index + 1}/${names.size}: ${gdb.name} / $layerName" }
+                    try {
+                        val layer = GeoJson.parse(GdalEngine.readVector(gdb.absolutePath, layerName), layerName)
+                        layer.crs = "EPSG:4326"
+                        if (gdbFolders.size > 1) layer.name = "${gdb.name.removeSuffix(".gdb")} • ${layer.name}"
+                        imported.add(layer)
+                    } catch (e: Exception) { failures.add("${gdb.name} / $layerName: ${e.message ?: "read failed"}") }
+                }
+            }
+        }
+        runOnUiThread {
+            if (imported.isNotEmpty()) { layers.addAll(imported); active = layers.lastIndex; render(); refresh() }
+            status.text = "GDB batch import complete • ${imported.size}/$discovered layers loaded"
+            val details = if (failures.isEmpty()) "" else "\n\nFailed items:\n" + failures.take(15).joinToString("\n")
+            message("GDB folders found: ${gdbFolders.size}\nVector layers discovered: $discovered\nLayers imported: ${imported.size}\nLayers failed: ${failures.size}$details")
+        }
     }
 
     private fun copyDocumentTree(document: DocumentFile, parent: File): File {
