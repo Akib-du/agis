@@ -621,6 +621,39 @@ class MainActivity : Activity() {
         }, saveCode)
     }
 
+    private fun exportFeatures() {
+        if (layers.isEmpty()) { message("Create or load a vector layer first"); return }
+        val layer = layers[active]
+        if (layer.features.isEmpty()) { message("The active layer has no features to export"); return }
+        menu("Export ${layer.name}", listOf("Shapefile (.zip)", "File Geodatabase (.gdb as ZIP)", "GeoJSON")) { choice ->
+            if (choice == 2) { saveGeoJson(); return@menu }
+            status.text = "Preparing vector export…"
+            Thread {
+                try {
+                    val outDir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
+                    val resultPath = PythonEngine.exportVector(this, GeoJson.encode(layer), layer.name,
+                        outDir.absolutePath, if (choice == 0) "Shapefile" else "FileGDB")
+                    val result = File(resultPath)
+                    if (!result.exists() || result.length() == 0L) error("Vector export produced no output file")
+                    runOnUiThread {
+                        pendingExportFile = result
+                        val title = if (choice == 0) "${layer.name}_shapefile.zip" else "${layer.name}_FileGDB.zip"
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+                            putExtra(Intent.EXTRA_TITLE, title)
+                        }, exportCode)
+                        status.text = "Export ready • choose a folder to save ${result.name}"
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        status.text = "Vector export failed"
+                        message("Could not export ${layer.name}.\\n\\n${e.message}")
+                    }
+                }
+            }.start()
+        }
+    }
+
     private fun saveKml() {
         if (layers.isEmpty()) return
         pendingDocument = buildString {
