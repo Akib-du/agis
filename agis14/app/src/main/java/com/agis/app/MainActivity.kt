@@ -83,7 +83,7 @@ class MainActivity : Activity() {
     private val exportCode = 26
     private val rasterSaveCode = 27
     private val locationPermissionCode = 77
-    private val blankStyle = """{"version":8,"name":"aGIS Blank","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#e9efed"}}]}"""
+    private val blankStyle = """{"version":8,"name":"aGIS Blank","glyphs":"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#e9efed"}}]}"""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -264,8 +264,8 @@ class MainActivity : Activity() {
     }
 
     private fun basemapStyle(choice: String): String = when (choice) {
-        "OpenStreetMap" -> """{"version":8,"name":"OpenStreetMap","sources":{"base":{"type":"raster","tiles":["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],"tileSize":256,"attribution":"© OpenStreetMap contributors"}},"layers":[{"id":"base","type":"raster","source":"base"}]}"""
-        "Satellite imagery" -> """{"version":8,"name":"Esri World Imagery","sources":{"base":{"type":"raster","tiles":["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],"tileSize":256,"attribution":"Tiles © Esri"}},"layers":[{"id":"base","type":"raster","source":"base"}]}"""
+        "OpenStreetMap" -> """{"version":8,"name":"OpenStreetMap","glyphs":"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf","sources":{"base":{"type":"raster","tiles":["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],"tileSize":256,"attribution":"© OpenStreetMap contributors"}},"layers":[{"id":"base","type":"raster","source":"base"}]}"""
+        "Satellite imagery" -> """{"version":8,"name":"Esri World Imagery","glyphs":"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf","sources":{"base":{"type":"raster","tiles":["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],"tileSize":256,"attribution":"Tiles © Esri"}},"layers":[{"id":"base","type":"raster","source":"base"}]}"""
         else -> blankStyle
     }
 
