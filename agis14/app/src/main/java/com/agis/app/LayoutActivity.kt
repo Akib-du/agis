@@ -87,7 +87,7 @@ class LayoutActivity : Activity() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 8, 18, 4) }
         fun field(label: String, value: String): EditText {
             panel.addView(TextView(this).apply { text = label; textSize = 12f })
-            return EditText(this).apply { setText(value); textSize = 14f; singleLine = true }.also { panel.addView(it) }
+            return EditText(this).apply { setText(value); textSize = 14f; setSingleLine(true) }.also { panel.addView(it) }
         }
         val textField = field("Text / title / label", item.text)
         val symbolField = field("Symbol name (circle, square, triangle, star, arrow)", item.symbol)
