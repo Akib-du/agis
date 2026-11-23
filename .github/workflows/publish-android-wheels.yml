@@ -31,7 +31,7 @@ jobs:
           base="https://github.com/Akib-du/GDAL/releases/download"
           curl -fL "$base/android-rasterio-1.4.3-cp313/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
           curl -fL "$base/android-gdal-python-3.12.4-cp313/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl
-          curl -fL "$base/android-rasterio-1.4.3-cp313/rasterio-1.4.3-cp313-android_24_arm64_v8a.whl" -o wheelhouse/rasterio-1.4.3-cp313-android_24_arm64_v8a.whl
+          curl -fL "$base/android-rasterio-1.4.3-cp313/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/rasterio-1.4.3-cp313-android_24_arm64_v8a.whl
 
       - name: Download Matplotlib wheel from its successful build
         env:
