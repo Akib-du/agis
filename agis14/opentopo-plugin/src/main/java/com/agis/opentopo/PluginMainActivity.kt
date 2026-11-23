@@ -91,7 +91,7 @@ class PluginMainActivity : Activity() {
     }
 
     private fun edit(hintText: String, value: String = "") = EditText(this).apply {
-        hint = hintText; setText(value); textSize = 14f; singleLine = true
+        hint = hintText; setText(value); textSize = 14f; setSingleLine(true)
         setPadding(12, 8, 12, 8)
     }
 
