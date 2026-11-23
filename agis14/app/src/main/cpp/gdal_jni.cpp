@@ -173,12 +173,12 @@ struct AgisRampStop { double p; int r; int g; int b; };
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
     const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
-    const bool reverseRamp = (jreverse == JNI_TRUE);
+    const bool reverseRamp = (jreverse == JNI_TRUE);\n    const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
     GDALAllRegister();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
@@ -214,7 +214,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     std::vector<std::vector<float>> values;
     std::vector<double> mins, maxs, nodata;
     std::vector<int> hasNodata;
-    const bool singleBandMode = (rendererMode == 1 || rendererMode == 2);
+    const bool singleBandMode = (rendererMode == 1 || rendererMode == 2 || rendererMode == 3);
     if (selectedBand < 1 || selectedBand > bands) { GDALClose(ds); return env->NewStringUTF("ERROR: Selected raster band does not exist."); }
     const int readBands = singleBandMode ? 1 : std::min(bands, 4);
     values.resize(readBands); mins.resize(readBands); maxs.resize(readBands); nodata.resize(readBands); hasNodata.resize(readBands);
