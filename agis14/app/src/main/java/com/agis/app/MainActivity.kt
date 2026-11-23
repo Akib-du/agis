@@ -708,14 +708,15 @@ class MainActivity : Activity() {
 
 
     private fun handleMapDrawingTouch(event: MotionEvent): Boolean {
-        if (mode !in setOf("Point", "MultiPoint", "Line", "Polygon")) return false
+        val drawingMode = mode ?: return false
+        if (drawingMode != "Point" && drawingMode != "MultiPoint" && drawingMode != "Line" && drawingMode != "Polygon") return false
         val projection = map?.projection ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> return true
             MotionEvent.ACTION_UP -> {
                 val point = projection.fromScreenLocation(PointF(event.x, event.y))
                 coordinateReadout.text = String.format(Locale.US, "%.6f, %.6f", point.latitude, point.longitude)
-                when (mode) {
+                when (drawingMode) {
                     "Point" -> {
                         if (active !in layers.indices) {
                             status.text = "No active feature layer. Use Edit > Create Layer first."
