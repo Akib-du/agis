@@ -130,14 +130,20 @@ def raster_calculator_multi(inputs_json, expression, output_path):
     from contextlib import ExitStack
     import rasterio
 
-    inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
-    if not inputs:
+    raw_inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
+    if not raw_inputs:
         raise ValueError("Select at least one input raster (A, B, C...).")
     allowed_bands = set("ABCDEFGH")
-    if any(key not in allowed_bands for key in inputs):
+    if any(key not in allowed_bands for key in raw_inputs):
         raise ValueError("Raster variables must be named A through H.")
-    if "A" not in inputs:
+    if "A" not in raw_inputs:
         raise ValueError("Input raster A is required.")
+    inputs = {}
+    for key, value in raw_inputs.items():
+        if isinstance(value, str):
+            inputs[key] = {"path": value, "band": 1}
+        else:
+            inputs[key] = {"path": value["path"], "band": int(value.get("band", 1))}
 
     functions = {
         "sqrt": np.sqrt, "log": np.log, "log10": np.log10, "exp": np.exp,
@@ -170,23 +176,25 @@ def raster_calculator_multi(inputs_json, expression, output_path):
     code = compile(tree, "<aGIS-raster-calculator>", "eval")
 
     with ExitStack() as stack:
-        datasets = {key: stack.enter_context(rasterio.open(path)) for key, path in inputs.items()}
+        datasets = {key: stack.enter_context(rasterio.open(item["path"])) for key, item in inputs.items()}
         ref = datasets["A"]
         for key, ds in datasets.items():
+            band_number = inputs[key]["band"]
+            if band_number < 1 or band_number > ds.count:
+                raise ValueError("Input " + key + " requests band " + str(band_number) +
+                                 " but the raster has " + str(ds.count) + " band(s).")
             if (ds.width != ref.width or ds.height != ref.height or
                     ds.transform != ref.transform or ds.crs != ref.crs):
                 raise ValueError(
                     "Raster " + key + " is not aligned with A. Match CRS, cell size, extent and pixel alignment first."
                 )
-            if ds.count < 1:
-                raise ValueError("Raster " + key + " has no bands.")
         profile = ref.profile.copy()
         profile.update(driver="GTiff", count=1, dtype="float32", nodata=float("nan"),
                        compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
             for _, window in ref.block_windows(1):
                 arrays = {
-                    key: ds.read(1, window=window, masked=True).filled(np.nan).astype("float32")
+                    key: ds.read(inputs[key]["band"], window=window, masked=True).filled(np.nan).astype("float32")
                     for key, ds in datasets.items()
                 }
                 namespace = dict(arrays)
