@@ -2185,10 +2185,12 @@ class MainActivity : Activity() {
         val min = numeric.minOrNull() ?: return Expression.color(Color.parseColor(fallback))
         val max = numeric.maxOrNull() ?: return Expression.color(Color.parseColor(fallback))
         if (max <= min) return Expression.color(Color.parseColor(rampColors.last()))
+        val classCount = sym.classCount.coerceIn(2, 12)
         val args = mutableListOf<Expression>(Expression.get(field), Expression.color(Color.parseColor(rampColors.first())))
-        for (i in 1..4) {
-            args.add(Expression.literal(min + (max - min) * i / 5.0))
-            args.add(Expression.color(Color.parseColor(rampColors[i.coerceAtMost(rampColors.lastIndex)])))
+        for (i in 1 until classCount) {
+            args.add(Expression.literal(min + (max - min) * i / classCount))
+            val colorIndex = (i.toFloat() / (classCount - 1).toFloat() * (rampColors.size - 1)).toInt()
+            args.add(Expression.color(Color.parseColor(rampColors[colorIndex.coerceIn(rampColors.indices)])))
         }
         return Expression("step", Expression("to-number", Expression.get(field)), *args.drop(1).toTypedArray())
     }
