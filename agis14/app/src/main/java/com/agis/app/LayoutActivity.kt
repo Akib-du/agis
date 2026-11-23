@@ -11,6 +11,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.*
 import kotlin.math.min
+import kotlin.math.ceil
+import java.util.Locale
 
 class LayoutActivity : Activity() {
     private lateinit var page: LayoutPage
@@ -32,6 +34,7 @@ class LayoutActivity : Activity() {
         listOf("Map Frame", "Legend", "North Arrow", "Scale Bar", "Text", "Symbol", "Table").forEach { type ->
             tools.addView(toolButton("+ " + type) { addItem(type) })
         }
+        tools.addView(toolButton("Coordinate Labels") { enableCoordinateLabels() })
         tools.addView(toolButton("Edit") { editSelected() })
         tools.addView(toolButton("Delete") { deleteSelected() })
         scroller.addView(tools)
@@ -81,6 +84,22 @@ class LayoutActivity : Activity() {
     }
 
     private fun updateSelectionLabel() { /* selection is shown on the canvas and properties dialog */ }
+
+    private fun enableCoordinateLabels() {
+        var frame = items.firstOrNull { it.type == "Map Frame" }
+        if (frame == null) {
+            addItem("Map Frame", false)
+            frame = items.lastOrNull { it.type == "Map Frame" }
+        }
+        frame?.let {
+            it.showGrid = true
+            it.showGridLabels = true
+            it.gridInterval = 0.1f
+            page.select(it)
+            page.invalidate()
+            toast("Geographic coordinate labels enabled • edit Map Frame properties to change interval")
+        }
+    }
 
     private fun editSelected() {
         val item = page.selectedItem ?: run { toast("Select an element first"); return }
@@ -234,22 +253,6 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 c.clipRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2)
                 c.drawRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2, fill)
                 drawMapContent(c, e)
-                if (e.showGrid) {
-                    val step = (e.gridInterval * 35f).coerceIn(18f, 180f)
-                    var x = e.x + step
-                    while (x < e.x + e.w) { c.drawLine(x, e.y, x, e.y + e.h, paint(e.lineColor, Paint.Style.STROKE, 0.8f)); x += step }
-                    var y = e.y + step
-                    while (y < e.y + e.h) { c.drawLine(e.x, y, e.x + e.w, y, paint(e.lineColor, Paint.Style.STROKE, 0.8f)); y += step }
-                    if (e.showGridLabels) {
-                        val label = paint(e.color).apply { textSize = 10f }
-                        var gx = e.x + step
-                        var n = 1
-                        while (gx < e.x + e.w) { c.drawText("E" + n, gx + 2, e.y + 12, label); gx += step; n++ }
-                        var gy = e.y + step
-                        n = 1
-                        while (gy < e.y + e.h) { c.drawText("N" + n, e.x + 3, gy - 3, label); gy += step; n++ }
-                    }
-                }
                 c.restore()
                 if (e.text.isNotBlank()) c.drawText(e.text, e.x + 8, e.y + 22, textPaint)
             }
@@ -364,6 +367,39 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     }
                     c.drawPath(path, p)
                 }
+            }
+        }
+        if (frame.showGrid) {
+            val interval = frame.gridInterval.toDouble().coerceIn(0.001, 100.0)
+            val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
+            val labelPaint = paint(frame.color).apply {
+                textSize = 10f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(2f, 0f, 0f, Color.WHITE)
+            }
+            var longitude = ceil(minLon / interval) * interval
+            var guard = 0
+            while (longitude <= maxLon + interval * 1e-8 && guard++ < 500) {
+                val x = sx(longitude)
+                c.drawLine(x, top, x, top + height, gridPaint)
+                if (frame.showGridLabels) {
+                    val label = String.format(Locale.US, "%.4f°%s", kotlin.math.abs(longitude), if (longitude < 0) "W" else "E")
+                    c.drawText(label, (x + 3f).coerceAtMost(left + width - 58f), top + 12f, labelPaint)
+                    c.drawText(label, (x + 3f).coerceAtMost(left + width - 58f), top + height - 4f, labelPaint)
+                }
+                longitude += interval
+            }
+            var latitude = ceil(minLat / interval) * interval
+            guard = 0
+            while (latitude <= maxLat + interval * 1e-8 && guard++ < 500) {
+                val y = sy(latitude)
+                c.drawLine(left, y, left + width, y, gridPaint)
+                if (frame.showGridLabels) {
+                    val label = String.format(Locale.US, "%.4f°%s", kotlin.math.abs(latitude), if (latitude < 0) "S" else "N")
+                    c.drawText(label, left + 3f, (y - 3f).coerceAtLeast(top + 22f), labelPaint)
+                    c.drawText(label, left + width - 60f, (y - 3f).coerceAtLeast(top + 22f), labelPaint)
+                }
+                latitude += interval
             }
         }
         c.restore()
