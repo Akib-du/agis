@@ -131,10 +131,12 @@ class MainActivity : Activity() {
             text = "Layers"; textSize = 16f; setTextColor(0xff202a25.toInt()); setTypeface(null, 1); setPadding(2, 3, 2, 7)
         })
         val quickActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        quickActions.addView(smallButton("Add vector") { openData() })
-        quickActions.addView(smallButton("Add raster") { openData() })
-        quickActions.addView(smallButton("Save project") { saveProject() })
-        sidebar.addView(quickActions)
+        quickActions.addView(smallButton("Add data") { openData() })
+        quickActions.addView(smallButton("Save") { saveProject() })
+        sidebar.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(quickActions, ViewGroup.LayoutParams(-2, -2))
+        })
         sidebar.addView(CheckBox(this).apply {
             text = "Show basemap"; textSize = 11f; setTextColor(0xff333333.toInt()); isChecked = true
             setOnCheckedChangeListener { _, checked -> setBasemap(if (checked) "OpenStreetMap" else "None") }
@@ -211,7 +213,7 @@ class MainActivity : Activity() {
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
-                        else -> identify(p)
+                        else -> status.text = String.format(Locale.US, "Map location • %.5f, %.5f", p.latitude, p.longitude)
                     }
                     true
                 }
