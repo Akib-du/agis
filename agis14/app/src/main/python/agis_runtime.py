@@ -228,18 +228,102 @@ def raster_calculator_multi(inputs_json, expression, output_path, resampling="bi
 
 
 # ---- Interactive Python window ----------------------------------------------
-_python_console_namespace = {"__name__": "__agis_console__", "np": np}
+import json as _json
+import os as _os
+import tempfile as _tempfile
+import time as _time
+
+
+class _AgisLayer:
+    """A layer from the aGIS Contents panel, accessible from Python."""
+    def __init__(self, info):
+        self.id = info.get("id", "")
+        self.name = info.get("name", "")
+        self.type = info.get("type", "")
+        self.path = info.get("path", "")
+        self.crs = info.get("crs", "")
+        self.geometry_type = info.get("geometry_type", "")
+
+    def __fspath__(self):
+        return self.path
+
+    def __str__(self):
+        return self.path
+
+    def __repr__(self):
+        return f"<aGIS {self.type} layer: {self.name!r}>"
+
+
+class _AgisApi:
+    def __init__(self):
+        self._layers = []
+
+    def set_layers(self, payload):
+        self._layers = [_AgisLayer(item) for item in _json.loads(payload or "[]")]
+
+    @property
+    def layers(self):
+        return list(self._layers)
+
+    def list_layers(self):
+        return [{"id": x.id, "name": x.name, "type": x.type, "path": x.path,
+                 "crs": x.crs, "geometry_type": x.geometry_type} for x in self._layers]
+
+    def get_layer(self, name, layer_id=None):
+        matches = [x for x in self._layers if x.name == name]
+        if layer_id:
+            matches = [x for x in matches if x.id == layer_id]
+        if not matches:
+            raise KeyError(f"No Contents layer named {name!r} is currently available")
+        return matches[0]
+
+
+agis = _AgisApi()
+_python_console_namespace = {"__name__": "__agis_console__", "np": np, "agis": agis}
+_last_plot_path = None
+
+
+def set_layer_registry(payload):
+    """Refresh Python's layer objects from the live Contents panel."""
+    agis.set_layers(payload)
+
+
+def consume_last_plot_path():
+    """Return and clear the PNG produced by the most recent plt.show()."""
+    global _last_plot_path
+    result = _last_plot_path
+    _last_plot_path = None
+    return result or ""
 
 
 def execute_python(code):
-    """Execute user-entered Python in a persistent interactive namespace."""
+    """Execute code in a persistent namespace and capture an optional Matplotlib plot."""
     import contextlib
     import io
     import traceback
+    global _last_plot_path
+    _last_plot_path = None
     namespace = _python_console_namespace
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            # Use a non-interactive backend and route plt.show() to the app's plot preview.
+            import matplotlib
+            matplotlib.use("Agg", force=True)
+            import matplotlib.pyplot as plt
+
+            def _agis_show(*args, **kwargs):
+                global _last_plot_path
+                figure = plt.gcf()
+                if figure and figure.axes:
+                    path = _os.path.join(_tempfile.gettempdir(),
+                                         f"agis_plot_{int(_time.time() * 1000)}.png")
+                    figure.savefig(path, dpi=150, bbox_inches="tight")
+                    _last_plot_path = path
+                    plt.close(figure)
+
+            plt.show = _agis_show
+            namespace.setdefault("plt", plt)
             exec(compile(str(code), "<aGIS-Python-Window>", "exec"), namespace, namespace)
         text = output.getvalue()
         return text if text.strip() else "Code executed successfully."
