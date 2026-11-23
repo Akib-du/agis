@@ -1519,6 +1519,65 @@ class MainActivity : Activity() {
         return strip
     }
 
+    private fun showColorPalettePicker(currentColor: String, onPick: (String) -> Unit) {
+        val colors = listOf(
+            "#FFFFFF", "#F5F5F5", "#D9D9D9", "#A6A6A6", "#737373", "#404040",
+            "#000000", "#FCE4D6", "#F4B183", "#ED7D31", "#C65911", "#843C0C",
+            "#FFF2CC", "#FFE699", "#FFD966", "#FFC000", "#BF9000", "#7F6000",
+            "#E2F0D9", "#C6E0B4", "#A9D18E", "#70AD47", "#548235", "#375623",
+            "#DDEBF7", "#BDD7EE", "#9BC2E6", "#5B9BD5", "#2F75B5", "#1F4E78",
+            "#D9EAD3", "#A9D18E", "#70AD47", "#00B050", "#008000", "#006100",
+            "#DDEBF7", "#9DC3E6", "#00B0F0", "#0070C0", "#005B9A", "#002060",
+            "#E4DFEC", "#CCC1DA", "#B4A7D6", "#8064A2", "#7030A0", "#351C75",
+            "#F4CCCC", "#EA9999", "#E06666", "#CC0000", "#990000", "#660000",
+            "#FCE4D6", "#F4B6C2", "#E6B8AF", "#D5A6BD", "#C27BA0", "#A64D79"
+        ).distinct()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        content.addView(TextView(this).apply {
+            text = "Tap a color to use it for this stop"
+            textSize = 12f; setTextColor(uiMuted); setPadding(dp(3), dp(2), dp(3), dp(9))
+        })
+        var picker: AlertDialog? = null
+        colors.chunked(6).forEach { rowColors ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            rowColors.forEach { color ->
+                val swatch = TextView(this).apply {
+                    gravity = Gravity.CENTER
+                    text = if (color.equals(currentColor, true)) "✓" else ""
+                    textSize = 18f
+                    setTextColor(if (Color.luminance(Color.parseColor(color)) < 0.48f) Color.WHITE else Color.BLACK)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.parseColor(color))
+                        setStroke(dp(if (color.equals(currentColor, true)) 3 else 1),
+                            if (color.equals(currentColor, true)) uiBlue else 0xffaeb8c2.toInt())
+                        cornerRadius = dp(6).toFloat()
+                    }
+                    contentDescription = "Choose color $color"
+                    setOnClickListener {
+                        picker?.dismiss()
+                        onPick(color)
+                    }
+                }
+                row.addView(swatch, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                })
+            }
+            content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        picker = AlertDialog.Builder(this)
+            .setTitle("Choose a color")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("Cancel", null)
+            .create()
+        picker?.show()
+    }
+
     private fun showCustomRampEditor(initialColors: List<String>, onApply: (List<String>) -> Unit) {
         val colors = initialColors.toMutableList().ifEmpty { mutableListOf("#440154", "#FDE725") }
         val panel = LinearLayout(this).apply {
@@ -1551,26 +1610,13 @@ class MainActivity : Activity() {
             }
             previewBox.addView(strip)
         }
-        lateinit var renderStops: () -> Unit
+        var renderStops: () -> Unit = {}
         fun editStop(index: Int) {
-            val input = EditText(this).apply {
-                setText(colors[index]); setSelection(text.length)
-                hint = "#RRGGBB"; setSingleLine(true)
+            showColorPalettePicker(colors[index]) { selectedColor ->
+                colors[index] = selectedColor
+                updatePreview()
+                renderStops()
             }
-            AlertDialog.Builder(this).setTitle("Color stop ${index + 1}")
-                .setMessage("Enter a HEX color, for example #2D9CDB")
-                .setView(input)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Use color") { _, _ ->
-                    val value = input.text.toString().trim().uppercase(Locale.ROOT)
-                    if (!value.matches(Regex("#[0-9A-F]{6}"))) {
-                        message("Use a valid HEX color in #RRGGBB format.")
-                    } else {
-                        colors[index] = value
-                        updatePreview()
-                        renderStops()
-                    }
-                }.show()
         }
         renderStops = {
             stopsBox.removeAllViews()
