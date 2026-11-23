@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     private var selectedLayer = -1
     private var selectedFeature = -1
     private var pendingSketchType: String? = null
+    private var activeEditSubTab: String = "Create"
     private var pendingVertexIndex = -1
     private var dragHandleIndex = -1
     private var dragStartPoint: LatLng? = null
@@ -267,7 +268,7 @@ class MainActivity : Activity() {
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
-                mapView.setOnTouchListener { _, event -> handleMapEditTouch(event) }
+                mapView.setOnTouchListener { _, event -> handleMapDrawingTouch(event) || handleMapEditTouch(event) }
                 m.addOnMapClickListener { p ->
                     coordinateReadout.text = String.format(Locale.US, "%.5f, %.5f", p.latitude, p.longitude)
                     when (mode) {
@@ -278,8 +279,8 @@ class MainActivity : Activity() {
                         "AddVertex" -> addVertexAt(p)
                         "DeleteVertex" -> deleteVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
-                        "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
-                        "MultiPoint", "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish Sketch" }
+                        "Point" -> { pushUndo(); addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
+                        "MultiPoint", "Line", "Polygon" -> { sketch.add(p); renderSketchOverlay(); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish Sketch" }
                         else -> { }
                     }
                     true
@@ -364,6 +365,28 @@ class MainActivity : Activity() {
         activeRibbonTab = tab
         tabButtons.forEach { (name, button) -> button.background = rounded(if (name == tab) uiBlue else uiPanel2, dp(7)) }
         ribbonPanel.removeAllViews()
+        if (tab == "Edit") {
+            val subTabs = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(5), dp(2), dp(5), dp(2))
+            }
+            listOf("Create", "Modify", "Attributes").forEach { subTab ->
+                val button = TextView(this).apply {
+                    text = subTab
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
+                    background = rounded(if (activeEditSubTab == subTab) uiBlue else uiPanel2, dp(6))
+                    setOnClickListener { activeEditSubTab = subTab; showRibbonTab("Edit") }
+                }
+                subTabs.addView(button, LinearLayout.LayoutParams(-2, dp(32)).apply {
+                    setMargins(dp(3), dp(2), dp(3), dp(2))
+                })
+            }
+            ribbonPanel.addView(subTabs)
+        }
         val tools: List<Triple<String, String, () -> Unit>> = when (tab) {
             "Map" -> listOf(
                 Triple("＋", "New Project") { newProject() },
@@ -405,18 +428,35 @@ class MainActivity : Activity() {
                 Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
             )
-            "Edit" -> listOf(
-                Triple("＋", "Create Features") { createFeatures() },
-                Triple("✓", "Finish Sketch") { finishSketch() },
-                Triple("⇧", "Export Features") { exportFeatures() },
-                Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
-                Triple("✥", "Move") { beginMapEdit("DragFeature", "Drag selected feature to move") },
-                Triple("⟳", "Rotate") { message("Rotate tool is not yet available") },
-                Triple("⛶", "Scale") { scaleSelectedFeature() }, Triple("／", "Split") { message("Split tool is not yet available") },
-                Triple("⋈", "Merge") { merge() }, Triple("✕", "Delete") { deleteSelectedFeature() },
-                Triple("▦", "Attributes") { editSelectedFeature() },
-                Triple("⌄", "More") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }
-            )
+            "Edit" -> when (activeEditSubTab) {
+                "Create" -> listOf(
+                    Triple("＋", "Create Layer") { createFeatures() },
+                    Triple("●", "Point") { beginSketch("Point") },
+                    Triple("••", "MultiPoint") { beginSketch("MultiPoint") },
+                    Triple("／", "Line") { beginSketch("Line") },
+                    Triple("⬠", "Polygon") { beginSketch("Polygon") },
+                    Triple("✓", "Finish Sketch") { finishSketch() },
+                    Triple("↶", "Undo Vertex") { if (sketch.isNotEmpty()) { sketch.removeAt(sketch.lastIndex); renderSketchOverlay(); status.text = "Last sketch vertex removed" } },
+                    Triple("✕", "Cancel Sketch") { sketch.clear(); mode = null; renderSketchOverlay(); status.text = "Sketch cancelled" }
+                )
+                "Modify" -> listOf(
+                    Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
+                    Triple("✥", "Move") { beginMapEdit("DragFeature", "Drag selected feature to move") },
+                    Triple("⟳", "Rotate") { message("Rotate tool is not yet available") },
+                    Triple("⛶", "Scale") { scaleSelectedFeature() },
+                    Triple("＋", "Add Vertex") { mode = "AddVertex"; status.text = "Tap a line or polygon edge to add a vertex" },
+                    Triple("－", "Delete Vertex") { mode = "DeleteVertex"; status.text = "Tap a vertex to delete it" },
+                    Triple("✕", "Delete Feature") { deleteSelectedFeature() },
+                    Triple("⋈", "Merge") { merge() },
+                    Triple("⌄", "Vertex Edit") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }
+                )
+                else -> listOf(
+                    Triple("▦", "Attribute Table") { showTable() },
+                    Triple("✎", "Edit Attributes") { editSelectedFeature() },
+                    Triple("⇧", "Export Features") { exportFeatures() },
+                    Triple("＋", "Add Field") { addField() }
+                )
+            }
             "View" -> listOf(
                 Triple("☷", "Contents") { leftPanel.visibility = View.VISIBLE }, Triple("▱", "Catalog") { openGdbFolder() },
                 Triple("⚙", "Geoprocessing") { rightPanel.visibility = View.VISIBLE }, Triple("▦", "Table") { showTable() },
@@ -662,7 +702,92 @@ class MainActivity : Activity() {
             "Polygon" -> if (sketch.size >= 3) addGeometry(sketch.toList(), layerType ?: "Polygon") else { status.text = "A polygon needs at least three vertices"; return }
             else -> { status.text = "No active line/polygon sketch"; return }
         }
-        sketch.clear(); mode = null; status.text = "Feature saved to ${layers[active].name}"
+        sketch.clear(); mode = null; renderSketchOverlay(); status.text = "Feature saved to ${layers[active].name}"
+    }
+
+
+    private fun handleMapDrawingTouch(event: MotionEvent): Boolean {
+        if (mode !in setOf("Point", "MultiPoint", "Line", "Polygon")) return false
+        val projection = map?.projection ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> return true
+            MotionEvent.ACTION_UP -> {
+                val point = projection.fromScreenLocation(PointF(event.x, event.y))
+                coordinateReadout.text = String.format(Locale.US, "%.6f, %.6f", point.latitude, point.longitude)
+                when (mode) {
+                    "Point" -> {
+                        if (active !in layers.indices) {
+                            status.text = "No active feature layer. Use Edit > Create Layer first."
+                            mode = null
+                        } else {
+                            val layerType = layers[active].geometryType
+                            if (layerType !in listOf("Point", "MultiPoint")) {
+                                message("The active layer is $layerType. Create or select a Point layer first.")
+                                mode = null
+                            } else {
+                                pushUndo()
+                                addGeometry(listOf(point), if (layerType == "MultiPoint") "MultiPoint" else "Point")
+                                mode = null
+                                status.text = "Point feature created"
+                            }
+                        }
+                    }
+                    "MultiPoint", "Line", "Polygon" -> {
+                        sketch.add(point)
+                        renderSketchOverlay()
+                        status.text = "\${mode} digitizing • \${sketch.size} vertices • tap Finish Sketch to save"
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> return true
+        }
+        return true
+    }
+
+    private fun renderSketchOverlay() {
+        val style = map?.style ?: return
+        runCatching { style.removeLayer("agis_sketch_points") }
+        runCatching { style.removeLayer("agis_sketch_line") }
+        runCatching { style.removeLayer("agis_sketch_fill") }
+        runCatching { style.removeSource("agis_sketch_source") }
+        if (sketch.isEmpty()) return
+        val features = org.json.JSONArray()
+        fun addFeature(type: String, coordinates: org.json.JSONArray) {
+            features.put(JSONObject().put("type", "Feature")
+                .put("geometry", JSONObject().put("type", type).put("coordinates", coordinates))
+                .put("properties", JSONObject()))
+        }
+        val points = org.json.JSONArray()
+        sketch.forEach { p ->
+            points.put(JSONObject().put("type", "Feature")
+                .put("geometry", JSONObject().put("type", "Point")
+                    .put("coordinates", org.json.JSONArray().put(p.longitude).put(p.latitude)))
+                .put("properties", JSONObject()))
+        }
+        val lineCoords = org.json.JSONArray()
+        sketch.forEach { p -> lineCoords.put(org.json.JSONArray().put(p.longitude).put(p.latitude)) }
+        if (sketch.size >= 2) addFeature("LineString", lineCoords)
+        if (mode == "Polygon" && sketch.size >= 3) {
+            val ring = org.json.JSONArray()
+            sketch.forEach { p -> ring.put(org.json.JSONArray().put(p.longitude).put(p.latitude)) }
+            ring.put(org.json.JSONArray().put(sketch.first().longitude).put(sketch.first().latitude))
+            addFeature("Polygon", org.json.JSONArray().put(ring))
+        }
+        for (i in 0 until points.length()) features.put(points.getJSONObject(i))
+        val collection = JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+        style.addSource(GeoJsonSource("agis_sketch_source", collection))
+        if (mode == "Polygon" && sketch.size >= 3) {
+            style.addLayer(FillLayer("agis_sketch_fill", "agis_sketch_source").withProperties(
+                PropertyFactory.fillColor("#42A5F5"), PropertyFactory.fillOpacity(0.22f)))
+        }
+        if (sketch.size >= 2) {
+            style.addLayer(LineLayer("agis_sketch_line", "agis_sketch_source").withProperties(
+                PropertyFactory.lineColor("#FFB020"), PropertyFactory.lineWidth(3.5f)))
+        }
+        style.addLayer(CircleLayer("agis_sketch_points", "agis_sketch_source").withProperties(
+            PropertyFactory.circleColor("#FFFFFF"), PropertyFactory.circleStrokeColor("#E58B19"),
+            PropertyFactory.circleStrokeWidth(2f), PropertyFactory.circleRadius(5f)))
     }
 
     private fun addGeometry(points: List<LatLng>, type: String) {
