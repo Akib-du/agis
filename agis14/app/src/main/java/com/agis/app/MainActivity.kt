@@ -402,7 +402,8 @@ class MainActivity : Activity() {
     private fun saveProject() {
         val camera = map?.cameraPosition
         val target = camera?.target ?: LatLng(23.81, 90.41)
-        pendingDocument = GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0)
+        syncLayerOrder()
+        pendingDocument = GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0, layerOrder)
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"; putExtra(Intent.EXTRA_TITLE, "aGIS_Project.agis")
         }, projectSaveCode)
@@ -445,7 +446,7 @@ class MainActivity : Activity() {
                 projectOpenCode -> {
                     val loaded = contentResolver.openInputStream(uri)!!.bufferedReader().use { GisProject.decode(it.readText()) }
                     layers.clear(); layers.addAll(loaded.layers); active = loaded.activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
-                    rasters.clear(); render(); refresh()
+                    rasters.clear(); layerOrder.clear(); layerOrder.addAll(loaded.layerOrder); syncLayerOrder(); render(); refresh()
                     map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loaded.latitude, loaded.longitude), loaded.zoom))
                     status.text = "Project opened • ${layers.size} vector layers (raster previews are not yet stored in .agis projects)"
                 }
@@ -772,12 +773,15 @@ class MainActivity : Activity() {
 
     private fun attachLayerDrag(row: View, token: String) {
         row.tag = token
-        row.setOnLongClickListener {
-            val clip = ClipData.newPlainText("aGIS layer", token)
-            if (Build.VERSION.SDK_INT >= 24) row.startDragAndDrop(clip, View.DragShadowBuilder(row), null, 0)
-            else @Suppress("DEPRECATION") row.startDrag(clip, View.DragShadowBuilder(row), null, 0)
-            true
+        fun enableDrag(view: View) {
+            view.setOnLongClickListener {
+                val clip = ClipData.newPlainText("aGIS layer", token)
+                view.startDragAndDrop(clip, View.DragShadowBuilder(row), null, 0)
+                true
+            }
+            if (view is ViewGroup) for (index in 0 until view.childCount) enableDrag(view.getChildAt(index))
         }
+        enableDrag(row)
         row.setOnDragListener { view, event ->
             when (event.action) {
                 android.view.DragEvent.ACTION_DRAG_ENTERED -> { view.setBackgroundColor(0x333b9b75); true }

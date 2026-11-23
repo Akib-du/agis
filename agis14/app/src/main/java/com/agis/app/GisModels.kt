@@ -7,7 +7,7 @@ import java.util.UUID
 
 data class GisFeature(val id:String=UUID.randomUUID().toString(), var geometry:Geometry,
                       val attributes:LinkedHashMap<String,String> = linkedMapOf())
-data class GisLayer(val id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
+data class GisLayer(var id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
                     val features:MutableList<GisFeature> = mutableListOf(), var visible:Boolean=true,
                     var crs:String="EPSG:4326", var labelsVisible:Boolean=false,
                     var labelField:String="", var labelTextSize:Float=12f,
