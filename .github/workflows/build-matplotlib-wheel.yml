@@ -109,30 +109,58 @@ jobs:
           test "${#wheels[@]}" -eq 1
           cp "${wheels[0]}" "$RUNNER_TEMP/mpl-wheelhouse/"
 
-      - name: Verify wheel metadata and NumPy runtime requirement
+      - name: Verify wheel metadata, NumPy compatibility and ELF linkage
         shell: bash
         run: |
           set -euo pipefail
           python - "$RUNNER_TEMP/mpl-wheelhouse" <<'PY'
-          import pathlib, sys, zipfile
-          wheels = list(pathlib.Path(sys.argv[1]).glob("matplotlib-*.whl"))
+          import hashlib, pathlib, subprocess, sys, tempfile, zipfile
+          root = pathlib.Path(sys.argv[1])
+          wheels = list(root.glob("matplotlib-*.whl"))
           assert len(wheels) == 1, wheels
-          with zipfile.ZipFile(wheels[0]) as z:
-              metadata_name = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
+          wheel = wheels[0]
+          with zipfile.ZipFile(wheel) as z:
+              names = z.namelist()
+              metadata_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
               metadata = z.read(metadata_name).decode()
               assert "Name: matplotlib" in metadata
               assert "Version: 3.11.1" in metadata
-              print("\n".join(line for line in metadata.splitlines() if line.startswith(("Name:", "Version:", "Requires-Python:", "Requires-Dist: numpy"))))
-              native = [n for n in z.namelist() if n.endswith(".so")]
-              assert native, "No compiled extension modules found in wheel"
-              print(f"Wheel contains {len(native)} native extension modules")
-          print(f"Wheel ready: {wheels[0]} ({wheels[0].stat().st_size:,} bytes)")
+              assert "Requires-Python: >=3.11" in metadata
+              assert "Requires-Dist: numpy>=1.25" in metadata
+              print("\\n".join(line for line in metadata.splitlines() if line.startswith(("Name:", "Version:", "Requires-Python:", "Requires-Dist: numpy"))))
+              extensions = [n for n in names if n.startswith("matplotlib/") and n.endswith(".so")]
+              assert len(extensions) == 8, f"Expected 8 Matplotlib extensions, found {len(extensions)}"
+              assert "matplotlib.libs/libc++_shared-d523468d.so" in names
+
+          readelf = "readelf"
+          with tempfile.TemporaryDirectory(prefix="mpl-wheel-check-") as tmp:
+              with zipfile.ZipFile(wheel) as z:
+                  z.extractall(tmp)
+              checked = 0
+              for relative in extensions:
+                  binary = pathlib.Path(tmp) / relative
+                  dynamic = subprocess.check_output([readelf, "-d", str(binary)], text=True)
+                  assert "libpython3.13.so" in dynamic, f"{relative} is not linked to libpython3.13.so"
+                  program_headers = subprocess.check_output([readelf, "-l", str(binary)], text=True)
+                  lines = program_headers.splitlines()
+                  alignments = []
+                  for index, line in enumerate(lines[:-1]):
+                      if line.strip().startswith("LOAD "):
+                          alignments.append(int(lines[index + 1].split()[-1], 16))
+                  assert alignments, f"No LOAD segments found in {relative}"
+                  assert min(alignments) >= 16384, f"16 KB ELF alignment missing: {relative}: {alignments}"
+                  checked += 1
+          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          (root / "SHA256SUMS").write_text(f"{digest}  {wheel.name}\\n")
+          print(f"Verified {checked} AArch64 extension modules: libpython linkage and 16 KB ELF alignment")
+          print(f"Wheel SHA256: {digest}")
+          print(f"Wheel ready: {wheel} ({wheel.stat().st_size:,} bytes)")
           PY
 
       - name: Upload Matplotlib Android ARM64 wheel
         uses: actions/upload-artifact@v4
         with:
           name: matplotlib-3.11.1-numpy-2.3.2-cp313-android24-arm64
-          path: ${{ runner.temp }}/mpl-wheelhouse/*.whl
+          path: ${{ runner.temp }}/mpl-wheelhouse/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
