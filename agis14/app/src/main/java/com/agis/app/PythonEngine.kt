@@ -71,6 +71,25 @@ object PythonEngine {
             .callAttr("raster_convert", input, output, driver).toString()
     }
 
+
+    fun rasterClip(context: Context, input: String, output: String, bounds: List<Double>): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_clip_bounds", input, output, bounds[0], bounds[1], bounds[2], bounds[3]).toString()
+    }
+
+    fun rasterToPolygon(context: Context, input: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_to_polygon", input, output).toString()
+    }
+
+    fun vectorToRaster(context: Context, geojson: String, output: String, pixelSize: Double): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("vector_to_raster", geojson, output, pixelSize).toString()
+    }
+
     fun exportVector(context: Context, geojson: String, name: String, outputDir: String, format: String): String {
         start(context)
         return Python.getInstance().getModule("agis_runtime")
