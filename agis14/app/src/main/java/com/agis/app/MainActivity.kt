@@ -161,13 +161,13 @@ class MainActivity : Activity() {
         })
         val quickActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         quickActions.addView(smallButton("＋ Data") { openData() })
-        quickActions.addView(smallButton("▤ GDB") { openGdbFolder() })
+        quickActions.addView(smallButton("📁 Folder") { openGdbFolder() })
         leftPanel.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quickActions) })
         contents = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(3), 0, dp(3)) }
         leftPanel.addView(ScrollView(this).apply { addView(contents) }, LinearLayout.LayoutParams(-1, 0, 1f))
         leftPanel.addView(panelHeading("Catalog"))
         leftPanel.addView(catalogRow("Data Sources") { openData() })
-        leftPanel.addView(catalogRow("Geodatabases") { openGdbFolder() })
+        leftPanel.addView(catalogRow("Add Data Folder") { openGdbFolder() })
         workspace.addView(leftPanel, LinearLayout.LayoutParams(dp(218), -1))
         val leftGrip = splitter()
         workspace.addView(leftGrip, LinearLayout.LayoutParams(dp(6), -1))
@@ -428,7 +428,7 @@ class MainActivity : Activity() {
                 Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
-                Triple("＋", "Add Data") { openData() }, Triple("▰", "Add Folder") { openGdbFolder() },
+                Triple("＋", "Add Data") { openData() }, Triple("📁", "Add Folder") { openGdbFolder() },
                 Triple("▤", "Geodatabase") { openGdbFolder() }, Triple("⇧", "Export") { conversionToolbox() },
                 Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
@@ -1213,19 +1213,22 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun importGdbTree(treeUri: Uri) {
+    private fun importGdbTree(treeUri: Uri) = importDataFolderTree(treeUri)
+
+    private fun importDataFolderTree(treeUri: Uri) {
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: error("Could not open the selected folder")
         val rootName = rootDoc.name ?: "Selected folder"
-        status.text = "Copying folder and searching for all File Geodatabases…"
+        status.text = "Scanning folder for Shapefiles and File Geodatabases…"
         Thread {
             try {
-                val target = File(cacheDir, "gdb_" + System.currentTimeMillis()).apply { mkdirs() }
+                val target = File(cacheDir, "vector_folder_" + System.currentTimeMillis()).apply { mkdirs() }
                 val copied = copyDocumentTree(rootDoc, target)
-                val gdbDirs = copied.walkTopDown().filter { it.isDirectory && it.name.endsWith(".gdb", true) }.sortedBy { it.absolutePath }.toList()
-                if (gdbDirs.isEmpty()) {
-                    runOnUiThread { message("No .gdb folder was found inside '" + rootName + "'. Select the parent folder containing one or more .gdb folders.") }
-                    return@Thread
-                }
+                val allDirs = copied.walkTopDown().filter { it.isDirectory }.toList()
+                val gdbDirs = allDirs.filter { it.name.endsWith(".gdb", true) }.sortedBy { it.absolutePath }
+                val shpFiles = copied.walkTopDown().filter { file ->
+                    file.isFile && file.extension.equals("shp", true) &&
+                        file.parentFile?.let { parent -> parent.walkUpTo(copied).none { it.name.endsWith(".gdb", true) } } == true
+                }.sortedBy { it.absolutePath }.toList()
                 val entries = mutableListOf<Pair<String, String>>()
                 val diagnostics = mutableListOf<String>()
                 gdbDirs.forEach { gdb ->
@@ -1233,18 +1236,30 @@ class MainActivity : Activity() {
                     if (names.isEmpty()) diagnostics.add(gdb.name + ": " + GdalEngine.inspect(gdb.absolutePath))
                     names.forEach { layerName -> entries.add(gdb.absolutePath to layerName) }
                 }
-                runOnUiThread {
-                    if (entries.isEmpty()) message("Found " + gdbDirs.size + " GDB folder(s), but GDAL found no vector layers.\n\n" + diagnostics.joinToString("\n\n") + "\n\nAvailable drivers:\n" + GdalEngine.nativeDrivers())
-                    else showGdbLayerPicker(entries, gdbDirs.size)
+                shpFiles.forEach { shp ->
+                    val names = GdalEngine.vectorLayers(shp.absolutePath)
+                    if (names.isEmpty()) diagnostics.add(shp.name + ": " + GdalEngine.inspect(shp.absolutePath))
+                    names.forEach { layerName -> entries.add(shp.absolutePath to layerName) }
                 }
-            } catch (e: Exception) { runOnUiThread { message("Could not scan File Geodatabase folder: " + e.message) } }
+                runOnUiThread {
+                    if (entries.isEmpty()) {
+                        message("No readable Shapefile or File Geodatabase layers were found in '" + rootName +
+                            "'. Shapefiles need their .shp, .shx and .dbf companion files in the same folder.\n\n" +
+                            diagnostics.joinToString("\n\n") + "\n\nAvailable GDAL drivers:\n" + GdalEngine.nativeDrivers())
+                    } else showGdbLayerPicker(entries, gdbDirs.size + shpFiles.size)
+                }
+            } catch (e: Exception) { runOnUiThread { message("Could not scan selected data folder: " + e.message) } }
         }.start()
+    }
+
+    private fun File.walkUpTo(root: File): Sequence<File> = generateSequence(this) { current ->
+        if (current == root) null else current.parentFile
     }
 
     private fun showGdbLayerPicker(entries: List<Pair<String, String>>, gdbCount: Int) {
         val selected = BooleanArray(entries.size) { true }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(12, 6, 12, 6) }
-        panel.addView(TextView(this).apply { text = "Found " + gdbCount + " GDB folder(s) and " + entries.size + " vector layer(s). All layers are selected."; textSize = 13f; setTextColor(0xff26352d.toInt()); setPadding(4, 5, 4, 10) })
+        panel.addView(TextView(this).apply { text = "Found " + gdbCount + " vector dataset(s) and " + entries.size + " layer(s). All layers are selected."; textSize = 13f; setTextColor(0xff26352d.toInt()); setPadding(4, 5, 4, 10) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         entries.forEachIndexed { index, entry ->
             list.addView(CheckBox(this).apply {
@@ -1253,7 +1268,7 @@ class MainActivity : Activity() {
             })
         }
         panel.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 420))
-        AlertDialog.Builder(this).setTitle("Load File Geodatabase layers").setView(panel)
+        AlertDialog.Builder(this).setTitle("Load vector layers").setView(panel)
             .setPositiveButton("Load selected") { _, _ ->
                 val chosen = entries.filterIndexed { index, _ -> selected[index] }
                 if (chosen.isEmpty()) message("Select at least one layer.") else importGdbLayersSequentially(chosen)
