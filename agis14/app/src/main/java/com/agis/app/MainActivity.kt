@@ -2406,6 +2406,9 @@ class MainActivity : Activity() {
         val fields = layer.features.flatMap { it.attributes.keys }.distinct().ifEmpty { listOf("(No attributes)") }
         val field = spinner(if (sym.renderer == 2) "Value field (numeric)" else "Value field", fields,
             fields.indexOf(sym.attributeField).coerceAtLeast(0))
+        val classOptions = listOf("3", "5", "7", "9", "12")
+        val classes = spinner("Classes", classOptions, classOptions.indexOf(sym.classCount.toString()).coerceAtLeast(0))
+        classes.isEnabled = sym.renderer == 2
         val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu", "Custom…")
         var customRampColors = sym.customColorRamp.toList()
         val ramp = spinner("Color scheme", ramps, sym.colorRamp)
@@ -2453,6 +2456,7 @@ class MainActivity : Activity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 field.isEnabled = position != 0
                 ramp.isEnabled = position != 0
+                classes.isEnabled = position == 2
             }
         }
         val dialog = AlertDialog.Builder(this).setTitle("Symbology  /  ${layer.name}")
@@ -2465,6 +2469,7 @@ class MainActivity : Activity() {
                 sym.renderer = renderer.selectedItemPosition
                 sym.attributeField = if (sym.renderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
                 sym.colorRamp = ramp.selectedItemPosition
+                sym.classCount = classes.selectedItem.toString().toIntOrNull() ?: 5
                 sym.customColorRamp = customRampColors
                 val color = palette[baseColor.selectedItemPosition]
                 if (isPoint) sym.pointColor = color else if (isPolygon) sym.fillColor = color else sym.lineColor = color
@@ -2478,7 +2483,7 @@ class MainActivity : Activity() {
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 pushUndo()
-                sym.renderer = 0; sym.attributeField = ""; sym.colorRamp = 0
+                sym.renderer = 0; sym.attributeField = ""; sym.colorRamp = 0; sym.classCount = 5
                 sym.fillColor = "#70A7D8"; sym.lineColor = "#1769AA"; sym.pointColor = "#D65B48"
                 sym.outlineColor = "#233746"; sym.opacity = 0.32f; sym.lineWidth = 2.5f; sym.pointSize = 5f
                 dialog.dismiss(); render(); refresh()
