@@ -453,7 +453,8 @@ class MainActivity : Activity() {
                 Triple("⬡", "Buffer") { buffer() }, Triple("▱", "Clip") { clip() }, Triple("⊗", "Intersect") { analysisMenu() },
                 Triple("∪", "Union") { analysisMenu() }, Triple("⛓", "Spatial Join") { analysisMenu() },
                 Triple("◈", "Dissolve") { analysisMenu() }, Triple("Σ", "Proximity") { analysisMenu() },
-                Triple("▤", "Statistics") { rasterToolbox() }, Triple("⌄", "More") { analysisMenu() }
+                Triple("▤", "Statistics") { rasterToolbox() }, Triple("⌨", "Python Window") { showPythonWindow() },
+                Triple("⌄", "More") { analysisMenu() }
             )
             "Imagery" -> listOf(
                 Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
@@ -2766,6 +2767,62 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
+    private fun showPythonWindow() {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(0xff1f2b38.toInt())
+        }
+        panel.addView(TextView(this).apply {
+            text = "Embedded Python • persistent session\\nUse NumPy, Rasterio and GDAL/OGR imports in your code."
+            textSize = 11f; setTextColor(uiMuted); setPadding(0, 0, 0, dp(7))
+        })
+        val editor = EditText(this).apply {
+            setText("# aGIS Python Window\\nimport numpy as np\\nprint('Python is ready')\\n")
+            textSize = 13f; setTextColor(0xffe5edf4.toInt()); setHintTextColor(uiMuted)
+            gravity = Gravity.TOP or Gravity.START; minLines = 8; maxLines = 16
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+            background = rounded(0xff17222d.toInt(), dp(6))
+        }
+        panel.addView(editor, LinearLayout.LayoutParams(-1, dp(220)))
+        panel.addView(TextView(this).apply {
+            text = "OUTPUT"; textSize = 10f; setTypeface(null, 1)
+            setTextColor(0xff83b9df.toInt()); setPadding(0, dp(9), 0, dp(4))
+        })
+        val output = TextView(this).apply {
+            text = "Output will appear here."; textSize = 11f
+            setTextColor(uiText); setPadding(dp(8), dp(7), dp(8), dp(7))
+            setTextIsSelectable(true); setBackgroundColor(0xff17222d.toInt())
+        }
+        panel.addView(ScrollView(this).apply { addView(output) },
+            LinearLayout.LayoutParams(-1, dp(110)))
+        val dialog = AlertDialog.Builder(this).setTitle("Python Window").setView(panel)
+            .setNegativeButton("Close", null).create()
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+        }
+        actions.addView(smallButton("Clear output") { output.text = "" })
+        actions.addView(smallButton("Run") {
+            val code = editor.text.toString()
+            output.text = "Running…"
+            status.text = "Python code executing…"
+            Thread {
+                val result = runCatching { PythonEngine.executePython(this, code) }
+                    .getOrElse { "Python error: ${it.javaClass.simpleName}: ${it.message}" }
+                runOnUiThread {
+                    output.text = result
+                    status.text = if (result.startsWith("Traceback")) "Python execution failed" else "Python execution finished"
+                }
+            }.start()
+        })
+        panel.addView(actions, LinearLayout.LayoutParams(-1, dp(44)))
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92).toInt(), -2)
+    }
+
     private fun rasterExpression(raster: GisRasterLayer) {
         if (rasters.isEmpty()) { message("Load at least one raster first"); return }
         val panel = LinearLayout(this).apply {
@@ -2810,6 +2867,20 @@ class MainActivity : Activity() {
             rows[variable] = spinner to band
         }
         panel.addView(rowContainer)
+        heading("AUTOMATIC RASTER ALIGNMENT")
+        val resampling = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf(
+                "Bilinear • continuous imagery / indices",
+                "Nearest neighbour • categorical classes",
+                "Cubic • smooth continuous surfaces"
+            ))
+            setSelection(0)
+        }
+        panel.addView(resampling, LinearLayout.LayoutParams(-1, dp(44)))
+        panel.addView(TextView(this).apply {
+            text = "All inputs are automatically aligned to raster A's CRS, cell size, extent and pixel grid."
+            textSize = 10f; setTextColor(0xff526779.toInt()); setPadding(4, 2, 4, 6)
+        })
         heading("EXPRESSION  •  use A, B, C... and functions below")
         val expression = EditText(this).apply {
             setText(if (rasters.size >= 2) "(A - B) / (A + B)" else "A * 1.0")
@@ -2909,17 +2980,24 @@ class MainActivity : Activity() {
                 try {
                     val inputs = JSONObject()
                     rows.forEach { (key, controls) ->
-                        val selected = rasters[controls.first.selectedItemPosition]
-                        val bandNumber = controls.second.text.toString().toIntOrNull() ?: 1
-                        if (key == "A" || controls.first.selectedItemPosition != 0 ||
-                            controls.second.text.toString() != "1") {
-                            inputs.put(key, JSONObject().put("path", selected.sourcePath).put("band", bandNumber))
+                        val selected = rasters.getOrNull(controls.first.selectedItemPosition)
+                            ?: throw IllegalArgumentException("Choose a raster for input $key.")
+                        if (selected.sourcePath.isBlank()) {
+                            throw IllegalArgumentException("Input $key has no readable raster source path.")
                         }
+                        val bandNumber = controls.second.text.toString().toIntOrNull()
+                            ?: throw IllegalArgumentException("Enter a valid band number for input $key.")
+                        if (bandNumber < 1) throw IllegalArgumentException("Band number for input $key must be at least 1.")
+                        inputs.put(key, JSONObject().put("path", selected.sourcePath).put("band", bandNumber))
                     }
                     val expr = expression.text.toString().trim()
                     if (expr.isBlank()) { message("Enter a raster expression"); return@setPositiveButton }
                     runRasterJob(outputName.text.toString().ifBlank { "Raster_Calculator" }, "tif") { output ->
-                        PythonEngine.rasterCalculatorMulti(this, inputs.toString(), expr, output.absolutePath)
+                        PythonEngine.rasterCalculatorMulti(this, inputs.toString(), expr, output.absolutePath, when (resampling.selectedItemPosition) {
+                            1 -> "nearest"
+                            2 -> "cubic"
+                            else -> "bilinear"
+                        })
                     }
                 } catch (e: Exception) {
                     message("Raster Calculator input error: ${e.message}")
