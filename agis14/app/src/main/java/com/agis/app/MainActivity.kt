@@ -94,6 +94,33 @@ class MainActivity : Activity() {
         header.addView(headerButton("+ GDB folder") { openGdbFolder() })
         root.addView(header)
 
+        val ribbonTabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xffe8efeb.toInt())
+        }
+        listOf("Map", "Layers", "Tools", "Layout", "Edit").forEach { tab ->
+            ribbonTabs.addView(TextView(this).apply {
+                text = tab; textSize = 12f; gravity = Gravity.CENTER
+                setTypeface(null, if (tab == selectedRibbon) 1 else 0)
+                setTextColor(if (tab == selectedRibbon) 0xff176b4b.toInt() else 0xff43534a.toInt())
+                setPadding(13, 10, 13, 10)
+                setOnClickListener { showRibbon(tab) }
+            }, LinearLayout.LayoutParams(0, 42, 1f))
+        }
+        root.addView(ribbonTabs)
+        ribbonPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(5, 3, 5, 3)
+            setBackgroundColor(0xfff7f9f8.toInt())
+        }
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(ribbonPanel, ViewGroup.LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
+        showRibbon("Map")
+
         val work = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE) }
         val sidebar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -167,21 +194,7 @@ class MainActivity : Activity() {
             textSize = 10f; setTextColor(0xff56615b.toInt()); setPadding(9, 4, 9, 4); setBackgroundColor(Color.WHITE)
         }
         root.addView(status)
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(Color.WHITE) }
-        listOf("Map", "Layers", "Tools", "Layout", "Edit").forEach { tab ->
-            footer.addView(TextView(this).apply {
-                text = tab; textSize = 12f; gravity = Gravity.CENTER
-                setTextColor(if (tab == "Layers") 0xff176b4b.toInt() else 0xff4f5853.toInt())
-                setPadding(4, 11, 4, 11)
-                setOnClickListener {
-                    when (tab) {
-                        "Map" -> mapMenu(); "Layers" -> showContents(); "Tools" -> analysisMenu()
-                        "Layout" -> showLayout(); "Edit" -> editMenu()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, 43, 1f))
-        }
-        root.addView(footer)
+        // Navigation is handled by the ribbon tabs above the workspace.
         setContentView(root)
 
         mapView.onCreate(savedInstanceState)
@@ -214,9 +227,10 @@ class MainActivity : Activity() {
     }
 
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 9.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
-        setPadding(7, 6, 7, 6); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 34).apply { setMargins(2, 2, 2, 2) }
+        text = label; textSize = 11f; gravity = Gravity.CENTER; minWidth = 76
+        minHeight = 42; setTextColor(0xff315f4b.toInt())
+        setPadding(10, 8, 10, 8); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2, 44).apply { setMargins(3, 2, 3, 2) }
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
@@ -245,6 +259,43 @@ class MainActivity : Activity() {
             0 -> beginSketch("Point"); 1 -> beginSketch("Line"); 2 -> beginSketch("Polygon")
             3 -> finishSketch(); 4 -> { if (sketch.isNotEmpty()) sketch.removeAt(sketch.lastIndex) }
             5 -> { sketch.clear(); mode = null; status.text = "Sketch cancelled" }; 6 -> placemarkMenu()
+        }
+    }
+
+    private fun showRibbon(tab: String) {
+        selectedRibbon = tab
+        ribbonPanel.removeAllViews()
+        fun add(label: String, action: () -> Unit) { ribbonPanel.addView(smallButton(label, action)) }
+        when (tab) {
+            "Map" -> {
+                add("OpenStreetMap") { setBasemap("OpenStreetMap") }
+                add("Satellite") { setBasemap("Satellite imagery") }
+                add("No basemap") { setBasemap("None") }
+                add("Identify") { mode = "Identify"; status.text = "Identify mode • tap a feature" }
+                add("Select") { mode = "Select"; status.text = "Select mode • tap a feature to edit" }
+                add("Add placemark") { placemarkMenu() }
+                add("My location") { currentLocation() }
+                add("Map properties") { mapProperties() }
+            }
+            "Layers" -> {
+                add("Open data") { openData() }; add("GDB folder") { openGdbFolder() }
+                add("Layer list") { showContents() }; add("Attribute table") { showTable() }
+                add("Save project") { saveProject() }; add("Export GeoJSON") { saveGeoJson() }
+                add("GDAL status") { message(GdalEngine.status()) }
+                add("Python status") { message(PythonEngine.numpyStatus(this)) }
+            }
+            "Tools" -> {
+                add("Buffer") { buffer() }; add("Clip") { clip() }; add("Merge") { merge() }
+                add("Reproject") { reproject() }
+            }
+            "Layout" -> add("Open layout") { showLayout() }
+            "Edit" -> {
+                add("Create layer") { createLayer() }; add("Add field") { addField() }
+                add("Edit selected") { editSelectedFeature() }; add("Attribute table") { showTable() }
+                add("Delete selected") { deleteSelectedFeature() }; add("Finish sketch") { finishSketch() }
+                add("Undo vertex") { if (sketch.isNotEmpty()) sketch.removeAt(sketch.lastIndex) }
+                add("Cancel sketch") { sketch.clear(); mode = null; status.text = "Sketch cancelled" }
+            }
         }
     }
 
