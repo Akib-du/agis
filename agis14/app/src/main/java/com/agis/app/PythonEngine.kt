@@ -122,6 +122,12 @@ object PythonEngine {
             .callAttr("raster_calculator_multi", inputsJson, expression, output, resampling).toString()
     }
 
+    fun rasterComposite(context: Context, red: String, green: String, blue: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_composite_rgb", red, green, blue, output).toString()
+    }
+
     fun setPythonLayers(context: Context, layersJson: String) {
         start(context)
         Python.getInstance().getModule("agis_runtime")
