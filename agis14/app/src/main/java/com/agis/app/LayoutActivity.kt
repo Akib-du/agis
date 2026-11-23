@@ -95,7 +95,13 @@ class LayoutActivity : Activity() {
             panel.addView(TextView(this).apply { text = label; textSize = 12f })
             return EditText(this).apply { setSingleLine(true); setText(value) }.also { panel.addView(it) }
         }
-        val enabled = check("Enable geographic graticule", target.showGrid)
+        val enabled = check("Enable map grid", target.showGrid)
+        panel.addView(TextView(this).apply { text = "Grid type"; textSize = 12f })
+        val gridType = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Graticule (Latitude / Longitude)", "Measured Grid (UTM)", "Reference Grid"))
+            setSelection(listOf("Graticule", "Measured Grid", "Reference Grid").indexOf(target.gridType).coerceAtLeast(0))
+        }.also { panel.addView(it, LinearLayout.LayoutParams(-1, 44)) }
         val lines = check("Show grid lines", target.gridLines)
         val labels = check("Show coordinate labels", target.showGridLabels)
         val ticks = check("Show tick marks", target.gridTicks)
@@ -108,10 +114,12 @@ class LayoutActivity : Activity() {
         val tickLength = field("Tick length", target.tickLength.toString())
         val precision = field("Coordinate decimal places (0–6)", target.gridPrecision.toString())
         val labelSize = field("Coordinate label font size", target.gridLabelSize.toString())
-        AlertDialog.Builder(this).setTitle("Map Grid Properties • Graticule")
+        AlertDialog.Builder(this).setTitle("Map Grid Properties")
             .setView(ScrollView(this).apply { addView(panel) })
             .setPositiveButton("Apply") { _, _ ->
-                target.showGrid = enabled.isChecked; target.gridLines = lines.isChecked
+                target.showGrid = enabled.isChecked
+                target.gridType = listOf("Graticule", "Measured Grid", "Reference Grid")[gridType.selectedItemPosition]
+                target.gridLines = lines.isChecked
                 target.showGridLabels = labels.isChecked; target.gridTicks = ticks.isChecked
                 target.gridTop = top.isChecked; target.gridBottom = bottom.isChecked
                 target.gridLeft = left.isChecked; target.gridRight = right.isChecked
@@ -241,7 +249,8 @@ data class LayoutItem(
     var gridRight: Boolean = true,
     var tickLength: Float = 7f,
     var gridPrecision: Int = 4,
-    var gridLabelSize: Float = 10f
+    var gridLabelSize: Float = 10f,
+    var gridType: String = "Graticule"
 )
 
 class LayoutPage(context: android.content.Context, val items: MutableList<LayoutItem>) : View(context) {
