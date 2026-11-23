@@ -65,12 +65,17 @@ class MainActivity : Activity() {
     private var selectedLayer = -1
     private var selectedFeature = -1
     private var pendingSketchType: String? = null
+    private var pendingVertexIndex = -1
+    private var pendingExportFile: File? = null
+    private var pendingRasterOutput: File? = null
     private val openCode = 20
     private val saveCode = 21
     private val kmlCode = 22
     private val projectOpenCode = 23
     private val projectSaveCode = 24
     private val gdbCode = 25
+    private val exportCode = 26
+    private val rasterSaveCode = 27
     private val locationPermissionCode = 77
     private val blankStyle = """{"version":8,"name":"aGIS Blank","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#e9efed"}}]}"""
 
@@ -95,7 +100,7 @@ class MainActivity : Activity() {
         val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
         val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
-        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Layout").forEach { tab ->
+        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Raster", "Convert", "Export", "Layout").forEach { tab ->
             tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
         }
         tabStrip.addView(tabs); ribbon.addView(tabStrip)
@@ -191,6 +196,8 @@ class MainActivity : Activity() {
                     when (mode) {
                         "Identify" -> identify(p)
                         "Select" -> selectFeatureAt(p)
+                        "MoveFeature" -> moveSelectedFeatureTo(p)
+                        "MoveVertex" -> moveSelectedVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
@@ -230,8 +237,11 @@ class MainActivity : Activity() {
             "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
             "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
             "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Create feature class" to { createLayer() }, "Add field" to { addField() }, "Edit selected" to { editSelectedFeature() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
-            "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject" to { reproject() })
+            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("MoveFeature", "Tap destination to move selected feature") }, "Move vertex" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Resize / scale" to { scaleSelectedFeature() }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject vector" to { reproject() })
+            "Raster" -> listOf("Raster toolbox" to { rasterToolbox() })
+            "Convert" -> listOf("Conversion toolbox" to { conversionToolbox() })
+            "Export" -> listOf("Export Shapefile" to { exportVector("Shapefile") }, "Export FileGDB feature class" to { exportVector("FileGDB") }, "Export GeoJSON" to { saveGeoJson() }, "Export KML" to { saveKml() })
             "Layout" -> listOf("Open layout" to { showLayout() })
             else -> emptyList()
         }
@@ -435,6 +445,8 @@ class MainActivity : Activity() {
                     status.text = "Project opened • ${layers.size} vector layers (raster previews are not yet stored in .agis projects)"
                 }
                 saveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write(GeoJson.encode(layers[active]).toByteArray()) }; status.text = "GeoJSON exported" }
+                exportCode -> { val source = pendingExportFile ?: error("Export output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Export saved: ${displayName(uri)}"; pendingExportFile = null }
+                rasterSaveCode -> { val source = pendingRasterOutput ?: error("Raster output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Raster output saved: ${displayName(uri)}"; pendingRasterOutput = null }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
                 openCode -> importDataUri(uri)
                 gdbCode -> importGdbTree(uri)
@@ -555,7 +567,7 @@ class MainActivity : Activity() {
                 val tl = metadata.getJSONArray("topLeft"); val tr = metadata.getJSONArray("topRight")
                 val br = metadata.getJSONArray("bottomRight"); val bl = metadata.getJSONArray("bottomLeft")
                 val overlay = GisRasterLayer(
-                    name = displayName, pngPath = png.absolutePath,
+                    name = displayName, pngPath = png.absolutePath, sourcePath = file.absolutePath,
                     topLeftLon = tl.getDouble(0), topLeftLat = tl.getDouble(1),
                     topRightLon = tr.getDouble(0), topRightLat = tr.getDouble(1),
                     bottomRightLon = br.getDouble(0), bottomRightLat = br.getDouble(1),
@@ -875,7 +887,8 @@ class MainActivity : Activity() {
         if (best == null) { status.text = "No vector feature found near the tapped location"; return }
         selectedLayer = best!!.first; selectedFeature = best!!.second; active = selectedLayer
         status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1}"
-        editFeature(selectedLayer, selectedFeature)
+        mode = null
+        render()
     }
 
     private fun placemarkMenu() = menu("Insert placemark", listOf("Add at My location (GPS/network)", "Tap map to place", "Place at map centre")) {
@@ -999,6 +1012,223 @@ class MainActivity : Activity() {
     private fun reproject() {
         if (layers.isEmpty()) return
         menu("Target CRS", listOf("EPSG:3857", "EPSG:4326")) { try { layers.add(VectorAnalysis.reproject(layers[active], if (it == 0) "EPSG:3857" else "EPSG:4326")); active = layers.lastIndex; render(); refresh() } catch (e: Exception) { message(e.message ?: "Reprojection failed") } }
+    }
+
+
+    private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
+        "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
+        "Band statistics", "Clip raster by map-coordinate bounds", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
+    )) { choice ->
+        if (rasters.isEmpty()) { message("Load a raster dataset first"); return@menu }
+        menu("Choose input raster", rasters.map { it.name }) { index ->
+            val raster = rasters[index]
+            if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) message("Original raster source is unavailable. Re-add the source raster.")
+            else when (choice) {
+                0 -> rasterExpression(raster)
+                1 -> rasterReprojectDialog(raster)
+                2 -> rasterResampleDialog(raster)
+                3 -> Thread { val result = runCatching { PythonEngine.rasterStatistics(this, raster.sourcePath) }.getOrElse { "Statistics failed: ${it.message}" }; runOnUiThread { message(result) } }.start()
+                4 -> rasterClipDialog(raster)
+                5 -> menu("Output format", listOf("GeoTIFF", "PNG", "JPEG", "VRT")) { format ->
+                    val drivers = listOf("GTiff", "PNG", "JPEG", "VRT")
+                    val ext = listOf("tif", "png", "jpg", "vrt")[format]
+                    runRasterJob("Converted_Raster", ext) { output -> PythonEngine.rasterConvert(this, raster.sourcePath, output.absolutePath, drivers[format]) }
+                }
+            }
+        }
+    }
+
+
+    private fun rasterClipDialog(raster: GisRasterLayer) {
+        val fields = listOf("Min X", "Min Y", "Max X", "Max Y").map { label ->
+            EditText(this).apply { hint = label; inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED }
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(14, 5, 14, 5) }
+        fields.forEach { panel.addView(it) }
+        AlertDialog.Builder(this).setTitle("Clip raster by bounds")
+            .setMessage("Enter bounds in the input raster CRS")
+            .setView(panel).setPositiveButton("Clip") { _, _ ->
+                val bounds = runCatching { fields.map { it.text.toString().toDouble() } }.getOrNull()
+                if (bounds == null) { message("Enter all four numeric bounds"); return@setPositiveButton }
+                runRasterJob("Raster_Clip", "tif") { output ->
+                    PythonEngine.rasterClip(this, raster.sourcePath, output.absolutePath, bounds)
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun rasterToPolygonTool() {
+        if (rasters.isEmpty()) { message("Load a raster first"); return }
+        menu("Raster to Polygon • choose raster", rasters.map { it.name }) { index ->
+            val raster = rasters[index]
+            val output = File(cacheDir, "raster_polygon_${System.currentTimeMillis()}.gpkg")
+            Thread {
+                val result = runCatching { PythonEngine.rasterToPolygon(this, raster.sourcePath, output.absolutePath); output }
+                runOnUiThread { result.onSuccess { importOgrDataset(it.absolutePath, it.name) }.onFailure { message("Raster-to-polygon failed:\n${it.message}") } }
+            }.start()
+        }
+    }
+
+    private fun vectorToRasterTool() {
+        if (layers.isEmpty()) { message("Load a vector layer first"); return }
+        val pixel = EditText(this).apply { setText("0.001"); inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL }
+        AlertDialog.Builder(this).setTitle("Vector to Raster")
+            .setMessage("Pixel size in the vector CRS units (active layer is EPSG:4326 unless otherwise stated)")
+            .setView(pixel).setPositiveButton("Rasterize") { _, _ ->
+                val size = runCatching { pixel.text.toString().toDouble() }.getOrNull()
+                if (size == null || size <= 0) { message("Enter a positive pixel size"); return@setPositiveButton }
+                val json = GeoJson.encode(layers[active])
+                runRasterJob("Vector_Rasterized", "tif") { output ->
+                    PythonEngine.vectorToRaster(this, json, output.absolutePath, size)
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun rasterExpression(raster: GisRasterLayer) {
+        val expression = EditText(this).apply { setText("A * 1.0"); hint = "Expression using A (band 1)" }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 8, 16, 4) }
+        panel.addView(TextView(this).apply { text = "Use A for band 1. Examples: A * 0.0001, (A - 0.2) / (A + 0.2), A > 0.3"; textSize = 12f })
+        panel.addView(expression)
+        AlertDialog.Builder(this).setTitle("Raster Calculator").setView(panel)
+            .setPositiveButton("Run") { _, _ -> runRasterJob("Raster_Calculator", "tif") { output ->
+                PythonEngine.rasterCalculator(this, raster.sourcePath, expression.text.toString(), output.absolutePath)
+            } }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun rasterReprojectDialog(raster: GisRasterLayer) {
+        val crs = EditText(this).apply { setText("EPSG:32646"); hint = "Target CRS, e.g. EPSG:4326" }
+        AlertDialog.Builder(this).setTitle("Reproject raster").setMessage("Enter target CRS").setView(crs)
+            .setPositiveButton("Run") { _, _ -> runRasterJob("Reprojected_Raster", "tif") { output ->
+                PythonEngine.rasterReproject(this, raster.sourcePath, output.absolutePath, crs.text.toString().trim())
+            } }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun rasterResampleDialog(raster: GisRasterLayer) {
+        val scale = EditText(this).apply { setText("0.5"); inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL }
+        AlertDialog.Builder(this).setTitle("Resample raster").setMessage("Output size factor (0.5 = half width and height; 2 = double)").setView(scale)
+            .setPositiveButton("Run") { _, _ -> runRasterJob("Resampled_Raster", "tif") { output ->
+                PythonEngine.rasterResample(this, raster.sourcePath, output.absolutePath, scale.text.toString().toDouble())
+            } }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun runRasterJob(name: String, extension: String, job: (File) -> String) {
+        val output = File(cacheDir, "agis_${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9_-]"), "_")}.$extension")
+        status.text = "Processing raster…"
+        Thread {
+            val result = runCatching { job(output); output }
+            runOnUiThread {
+                result.onSuccess { file ->
+                    pendingRasterOutput = file
+                    AlertDialog.Builder(this).setTitle("Raster processing complete")
+                        .setMessage("Output: ${file.name}\n\nAdd to map or export to device storage.")
+                        .setPositiveButton("Add to map") { _, _ -> if (extension in listOf("tif", "tiff", "img", "vrt")) importRaster(file, file.name); pendingRasterOutput = null }
+                        .setNeutralButton("Export file") { _, _ ->
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"
+                                putExtra(Intent.EXTRA_TITLE, file.name)
+                            }, rasterSaveCode)
+                        }.setNegativeButton("Close", null).show()
+                    status.text = "Raster processing completed"
+                }.onFailure { message("Raster processing failed:\n${it.message}"); status.text = "Raster processing failed" }
+            }
+        }.start()
+    }
+
+    private fun conversionToolbox() = menu("Conversion Toolbox", listOf(
+        "Vector → Shapefile (ZIP)", "Vector → FileGDB feature class (ZIP)",
+        "Vector → GeoJSON", "Vector → KML", "Raster format conversion",
+        "Raster → Polygon (GeoPackage)", "Vector → Raster (GeoTIFF)"
+    )) {
+        when (it) {
+            0 -> exportVector("Shapefile")
+            1 -> exportVector("FileGDB")
+            2 -> saveGeoJson()
+            3 -> saveKml()
+            4 -> rasterToolbox()
+            5 -> rasterToPolygonTool()
+            6 -> vectorToRasterTool()
+        }
+    }
+
+    private fun exportVector(format: String) {
+        if (layers.isEmpty()) { message("Load or create a vector layer first"); return }
+        val layer = layers[active]
+        status.text = "Preparing ${format} export…"
+        Thread {
+            val result = runCatching {
+                val dir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
+                File(PythonEngine.exportVector(this, GeoJson.encode(layer), layer.name, dir.absolutePath, format))
+            }
+            runOnUiThread {
+                result.onSuccess { file ->
+                    pendingExportFile = file
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+                        putExtra(Intent.EXTRA_TITLE, file.name)
+                    }, exportCode)
+                    status.text = "${format} package ready • choose where to save"
+                }.onFailure { message("${format} export failed:\n${it.message}"); status.text = "Export failed" }
+            }
+        }.start()
+    }
+
+    private fun beginMapEdit(editMode: String, instruction: String) {
+        if (selectedLayer !in layers.indices || selectedFeature !in layers.getOrNull(selectedLayer)?.features.orEmpty().indices) {
+            message("First use Edit > Select feature and tap a feature on the map.")
+            return
+        }
+        mode = editMode
+        pendingVertexIndex = -1
+        status.text = instruction
+    }
+
+    private fun moveSelectedFeatureTo(destination: LatLng) {
+        if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) { mode = null; message("Select a feature first"); return }
+        val geometry = layers[selectedLayer].features[selectedFeature].geometry
+        val center = geometry.centroid.coordinate
+        val dx = destination.longitude - center.x
+        val dy = destination.latitude - center.y
+        geometry.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate -> coordinate.x += dx; coordinate.y += dy })
+        geometry.geometryChanged()
+        mode = null; render(); refresh(); status.text = "Feature moved on map"
+    }
+
+    private fun moveSelectedVertexAt(point: LatLng) {
+        if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) { mode = null; message("Select a feature first"); return }
+        val geometry = layers[selectedLayer].features[selectedFeature].geometry
+        val query = Coordinate(point.longitude, point.latitude)
+        val tolerance = (0.00015 * 2.0.pow(12.0 - (map?.cameraPosition?.zoom ?: 10.0))).coerceIn(0.00002, 0.01)
+        if (pendingVertexIndex < 0) {
+            val coords = geometry.coordinates
+            val nearest = coords.indices.minByOrNull { coords[it].distance(query) }
+            if (nearest == null || coords[nearest].distance(query) > tolerance) { status.text = "No vertex close to tap. Zoom in and tap a vertex."; return }
+            pendingVertexIndex = nearest
+            status.text = "Vertex ${nearest + 1} selected • tap its new location"
+            return
+        }
+        val target = geometry.coordinates[pendingVertexIndex].copy()
+        geometry.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
+            if (coordinate.equals2D(target)) { coordinate.x = point.longitude; coordinate.y = point.latitude }
+        })
+        geometry.geometryChanged(); pendingVertexIndex = -1; mode = null; render(); refresh()
+        status.text = "Vertex moved on map"
+    }
+
+    private fun scaleSelectedFeature() {
+        if (selectedLayer !in layers.indices || selectedFeature !in layers.getOrNull(selectedLayer)?.features.orEmpty().indices) { message("Select a feature on the map first"); return }
+        val factor = EditText(this).apply { setText("1.5"); inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL }
+        AlertDialog.Builder(this).setTitle("Resize selected feature")
+            .setMessage("0.5 shrinks to half; 2.0 doubles size. Scaling is around the feature centroid.")
+            .setView(factor).setPositiveButton("Apply") { _, _ ->
+                val scale = runCatching { factor.text.toString().toDouble() }.getOrNull()
+                if (scale == null || scale <= 0.0 || scale > 100.0) { message("Enter a scale factor greater than 0 and at most 100"); return@setPositiveButton }
+                val geometry = layers[selectedLayer].features[selectedFeature].geometry
+                val center = geometry.centroid.coordinate
+                geometry.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
+                    coordinate.x = center.x + (coordinate.x - center.x) * scale
+                    coordinate.y = center.y + (coordinate.y - center.y) * scale
+                })
+                geometry.geometryChanged(); render(); refresh(); status.text = "Feature resized by factor $scale"
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun showLayout() { startActivity(Intent(this, LayoutActivity::class.java)) }

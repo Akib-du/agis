@@ -40,4 +40,59 @@ object PythonEngine {
     } catch (e: Exception) {
         "NumPy calculation failed: " + e.message
     }
+
+    fun rasterCalculator(context: Context, input: String, expression: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_calculator", input, expression, output).toString()
+    }
+
+    fun rasterReproject(context: Context, input: String, output: String, crs: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_reproject", input, output, crs).toString()
+    }
+
+    fun rasterResample(context: Context, input: String, output: String, scale: Double): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_resample", input, output, scale).toString()
+    }
+
+    fun rasterStatistics(context: Context, input: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_statistics", input).toString()
+    }
+
+    fun rasterConvert(context: Context, input: String, output: String, driver: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_convert", input, output, driver).toString()
+    }
+
+
+    fun rasterClip(context: Context, input: String, output: String, bounds: List<Double>): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_clip_bounds", input, output, bounds[0], bounds[1], bounds[2], bounds[3]).toString()
+    }
+
+    fun rasterToPolygon(context: Context, input: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_to_polygon", input, output).toString()
+    }
+
+    fun vectorToRaster(context: Context, geojson: String, output: String, pixelSize: Double): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("vector_to_raster", geojson, output, pixelSize).toString()
+    }
+
+    fun exportVector(context: Context, geojson: String, name: String, outputDir: String, format: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("export_vector_geojson", geojson, name, outputDir, format).toString()
+    }
 }

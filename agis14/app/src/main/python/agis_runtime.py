@@ -114,3 +114,239 @@ def rasterio_metadata(path):
             "bounds": tuple(dataset.bounds),
             "nodata": dataset.nodata,
         }
+
+
+# ---- aGIS processing toolbox -------------------------------------------------
+def raster_calculator(input_path, expression, output_path):
+    """Evaluate a restricted NumPy expression on band 1 and write a GeoTIFF."""
+    import ast
+    import rasterio
+    from rasterio.windows import Window
+
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult,
+               ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.Constant,
+               ast.Name, ast.Load, ast.Compare, ast.Gt, ast.GtE, ast.Lt, ast.LtE,
+               ast.Eq, ast.NotEq, ast.BitAnd, ast.BitOr)
+    tree = ast.parse(expression.replace("^", "**"), mode="eval")
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed) or (isinstance(node, ast.Name) and node.id != "A"):
+            raise ValueError("Use only band A, numbers, + - * / ** and comparison operators")
+    code = compile(tree, "<raster-expression>", "eval")
+    with rasterio.open(input_path) as src:
+        profile = src.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="float32", compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            for _, window in src.block_windows(1):
+                a = src.read(1, window=window).astype("float32")
+                result = eval(code, {"__builtins__": {}}, {"A": a, "np": np})
+                result = np.asarray(result, dtype="float32")
+                if result.ndim == 0:
+                    result = np.full(a.shape, result, dtype="float32")
+                if result.shape != a.shape:
+                    raise ValueError("Expression output shape does not match input raster")
+                dst.write(result, 1, window=window)
+    return output_path
+
+
+def raster_reproject(input_path, output_path, target_crs):
+    import rasterio
+    from rasterio.warp import calculate_default_transform, reproject, Resampling
+    with rasterio.open(input_path) as src:
+        if not src.crs:
+            raise ValueError("Input raster has no CRS")
+        transform, width, height = calculate_default_transform(
+            src.crs, target_crs, src.width, src.height, *src.bounds)
+        profile = src.profile.copy()
+        profile.update(crs=target_crs, transform=transform, width=width,
+                       height=height, driver="GTiff", compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            for band in range(1, src.count + 1):
+                reproject(source=rasterio.band(src, band), destination=rasterio.band(dst, band),
+                          src_transform=src.transform, src_crs=src.crs,
+                          dst_transform=transform, dst_crs=target_crs,
+                          resampling=Resampling.bilinear)
+    return output_path
+
+
+def raster_resample(input_path, output_path, scale):
+    import rasterio
+    from rasterio.enums import Resampling
+    if not (0.05 <= float(scale) <= 20):
+        raise ValueError("Scale must be between 0.05 and 20")
+    with rasterio.open(input_path) as src:
+        width = max(1, int(src.width * float(scale)))
+        height = max(1, int(src.height * float(scale)))
+        data = src.read(out_shape=(src.count, height, width), resampling=Resampling.bilinear)
+        transform = src.transform * src.transform.scale(src.width / width, src.height / height)
+        profile = src.profile.copy()
+        profile.update(width=width, height=height, transform=transform,
+                       driver="GTiff", compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            dst.write(data)
+    return output_path
+
+
+def raster_statistics(input_path):
+    import rasterio
+    with rasterio.open(input_path) as src:
+        result = []
+        for i in range(1, src.count + 1):
+            a = src.read(i, masked=True)
+            result.append({"band": i, "min": float(a.min()), "max": float(a.max()),
+                           "mean": float(a.mean()), "std": float(a.std()),
+                           "width": src.width, "height": src.height,
+                           "crs": str(src.crs), "nodata": src.nodata})
+        return result
+
+
+def raster_convert(input_path, output_path, driver):
+    from osgeo import gdal
+    allowed = {"GTiff": "GTiff", "PNG": "PNG", "JPEG": "JPEG", "VRT": "VRT"}
+    if driver not in allowed:
+        raise ValueError("Unsupported output format")
+    src = gdal.Open(input_path, gdal.GA_ReadOnly)
+    if src is None:
+        raise RuntimeError("GDAL could not open the source raster")
+    options = ["COMPRESS=DEFLATE"] if driver == "GTiff" else []
+    result = gdal.Translate(output_path, src, format=allowed[driver], creationOptions=options)
+    if result is None:
+        raise RuntimeError(gdal.GetLastErrorMsg() or "Raster conversion failed")
+    result = None
+    src = None
+    return output_path
+
+
+def export_vector_geojson(geojson_text, layer_name, output_dir, output_format):
+    """Export GeoJSON as a Shapefile ZIP or a FileGDB ZIP via OGR."""
+    import json, os, shutil, zipfile
+    from osgeo import ogr, osr
+    os.makedirs(output_dir, exist_ok=True)
+    source_path = os.path.join(output_dir, "source.geojson")
+    with open(source_path, "w", encoding="utf-8") as f:
+        f.write(geojson_text)
+    src = ogr.Open(source_path, 0)
+    if src is None or src.GetLayerCount() == 0:
+        raise RuntimeError("OGR could not read the in-memory vector export")
+    safe = "".join(c if c.isalnum() or c == "_" else "_" for c in layer_name) or "features"
+    if output_format == "Shapefile":
+        folder = os.path.join(output_dir, safe)
+        os.makedirs(folder, exist_ok=True)
+        driver = ogr.GetDriverByName("ESRI Shapefile")
+        ds = driver.CreateDataSource(folder)
+        lyr = src.GetLayer(0)
+        out = ds.CreateLayer(safe, lyr.GetSpatialRef(), lyr.GetGeomType(),
+                             options=["ENCODING=UTF-8"])
+        for i in range(lyr.GetLayerDefn().GetFieldCount()):
+            out.CreateField(lyr.GetLayerDefn().GetFieldDefn(i))
+        for feat in lyr:
+            out.CreateFeature(feat)
+        ds = None
+        archive = os.path.join(output_dir, safe + "_shapefile.zip")
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _, files in os.walk(folder):
+                for name in files:
+                    path = os.path.join(root, name)
+                    z.write(path, os.path.relpath(path, folder))
+        return archive
+    if output_format == "FileGDB":
+        driver = ogr.GetDriverByName("OpenFileGDB") or ogr.GetDriverByName("FileGDB")
+        if driver is None:
+            raise RuntimeError("No FileGDB creation driver is available in this GDAL build")
+        gdb = os.path.join(output_dir, safe + ".gdb")
+        ds = driver.CreateDataSource(gdb)
+        if ds is None:
+            raise RuntimeError("The installed FileGDB driver is read-only or cannot create geodatabases")
+        lyr = src.GetLayer(0)
+        out = ds.CreateLayer(safe, lyr.GetSpatialRef(), lyr.GetGeomType())
+        if out is None:
+            raise RuntimeError("Could not create feature class in FileGDB")
+        for i in range(lyr.GetLayerDefn().GetFieldCount()):
+            out.CreateField(lyr.GetLayerDefn().GetFieldDefn(i))
+        for feat in lyr:
+            out.CreateFeature(feat)
+        ds = None
+        archive = os.path.join(output_dir, safe + "_FileGDB.zip")
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _, files in os.walk(gdb):
+                for name in files:
+                    path = os.path.join(root, name)
+                    z.write(path, os.path.relpath(path, output_dir))
+        return archive
+    raise ValueError("Unknown vector export format")
+
+
+def raster_clip_bounds(input_path, output_path, min_x, min_y, max_x, max_y):
+    import rasterio
+    from rasterio.windows import from_bounds
+    from rasterio.windows import transform as window_transform
+    if float(min_x) >= float(max_x) or float(min_y) >= float(max_y):
+        raise ValueError("Bounds must satisfy minX < maxX and minY < maxY")
+    with rasterio.open(input_path) as src:
+        window = from_bounds(float(min_x), float(min_y), float(max_x), float(max_y), src.transform)
+        window = window.round_offsets().round_lengths()
+        data = src.read(window=window, boundless=False)
+        if data.size == 0:
+            raise ValueError("Clip bounds do not intersect the raster")
+        profile = src.profile.copy()
+        profile.update(width=data.shape[2], height=data.shape[1],
+                       transform=window_transform(window, src.transform),
+                       driver="GTiff", compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            dst.write(data)
+    return output_path
+
+
+def raster_to_polygon(input_path, output_path):
+    from osgeo import gdal, ogr, osr
+    src = gdal.Open(input_path, gdal.GA_ReadOnly)
+    if src is None:
+        raise RuntimeError("Cannot open input raster")
+    band = src.GetRasterBand(1)
+    driver = ogr.GetDriverByName("GPKG")
+    ds = driver.CreateDataSource(output_path)
+    srs = osr.SpatialReference()
+    projection = src.GetProjection()
+    if projection:
+        srs.ImportFromWkt(projection)
+    layer = ds.CreateLayer("raster_polygons", srs=srs, geom_type=ogr.wkbPolygon)
+    layer.CreateField(ogr.FieldDefn("value", ogr.OFTReal))
+    gdal.Polygonize(band, band.GetMaskBand(), layer, 0, [], callback=None)
+    ds = None
+    src = None
+    return output_path
+
+
+def vector_to_raster(geojson_text, output_path, pixel_size):
+    import json, os
+    from osgeo import gdal, ogr, osr
+    pixel = float(pixel_size)
+    if pixel <= 0:
+        raise ValueError("Pixel size must be greater than zero (in source CRS units)")
+    temp = output_path + ".geojson"
+    with open(temp, "w", encoding="utf-8") as f:
+        f.write(geojson_text)
+    vector = ogr.Open(temp, 0)
+    if vector is None:
+        raise RuntimeError("OGR cannot read the vector input")
+    layer = vector.GetLayer(0)
+    extent = layer.GetExtent()
+    min_x, max_x, min_y, max_y = extent
+    width = max(1, int((max_x-min_x)/pixel) + 1)
+    height = max(1, int((max_y-min_y)/pixel) + 1)
+    srs = layer.GetSpatialRef()
+    driver = gdal.GetDriverByName("GTiff")
+    raster = driver.Create(output_path, width, height, 1, gdal.GDT_Byte,
+                           options=["COMPRESS=DEFLATE"])
+    raster.SetGeoTransform((min_x, pixel, 0, max_y, 0, -pixel))
+    if srs:
+        raster.SetProjection(srs.ExportToWkt())
+    band = raster.GetRasterBand(1)
+    band.SetNoDataValue(0)
+    gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
+    raster = None
+    vector = None
+    try:
+        os.remove(temp)
+    except OSError:
+        pass
+    return output_path
