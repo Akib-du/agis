@@ -1389,6 +1389,28 @@ class MainActivity : Activity() {
         else -> listOf("#313695", "#4575B4", "#FFFFBF", "#F46D43", "#A50026")
     }
 
+    private fun addPalettePreview(container: LinearLayout, colors: List<String>): LinearLayout {
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(2), dp(3), dp(2), dp(3))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xfff4f6f8.toInt())
+                setStroke(dp(1), 0xffc7d0d8.toInt())
+                cornerRadius = dp(5).toFloat()
+            }
+        }
+        colors.forEach { color ->
+            strip.addView(View(this).apply {
+                setBackgroundColor(Color.parseColor(color))
+                contentDescription = color
+            }, LinearLayout.LayoutParams(0, dp(22), 1f))
+        }
+        container.addView(strip, LinearLayout.LayoutParams(-1, dp(32)).apply {
+            topMargin = dp(2); bottomMargin = dp(5)
+        })
+        return strip
+    }
+
     private fun showVectorSymbology(layer: GisLayer) {
         val sym = layer.symbology
         val panel = LinearLayout(this).apply {
@@ -1417,6 +1439,17 @@ class MainActivity : Activity() {
             fields.indexOf(sym.attributeField).coerceAtLeast(0))
         val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu")
         val ramp = spinner("Color scheme", ramps, sym.colorRamp)
+        val vectorRampPreview = addPalettePreview(panel, vectorRampColors(sym.colorRamp))
+        ramp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                vectorRampPreview.removeAllViews()
+                vectorRampColors(position).forEach { color ->
+                    vectorRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
+                        LinearLayout.LayoutParams(0, dp(22), 1f))
+                }
+            }
+        }
         val palette = listOf("#70A7D8", "#2D9CDB", "#27AE60", "#F2994A", "#9B51E0", "#D65B48", "#F2C94C", "#16A085")
         val baseColor = spinner(if (isPoint) "Marker fill" else if (isPolygon) "Polygon fill" else "Line color",
             palette, palette.indexOf(if (isPoint) sym.pointColor else if (isPolygon) sym.fillColor else sym.lineColor).coerceAtLeast(0))
@@ -1493,7 +1526,26 @@ class MainActivity : Activity() {
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
         val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
         val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet")
-        val ramp=spinner("COLOR RAMP",ramps,raster.colorRamp)
+        val rasterRampColors = listOf(
+            listOf("#000000", "#FFFFFF"),
+            listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),
+            listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB"),
+            listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD"),
+            listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921"),
+            listOf("#000080", "#00FFFF", "#00FF00", "#FFFF00", "#800000")
+        )
+        val ramp=spinner("COLOR SCHEME",ramps,raster.colorRamp)
+        val rasterRampPreview=addPalettePreview(panel,rasterRampColors[raster.colorRamp.coerceIn(rasterRampColors.indices)])
+        ramp.onItemSelectedListener=object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                rasterRampPreview.removeAllViews()
+                rasterRampColors[position].forEach { color ->
+                    rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
+                        LinearLayout.LayoutParams(0, dp(22), 1f))
+                }
+            }
+        }
         val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
         panel.addView(reverse)
         val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
@@ -1506,7 +1558,9 @@ class MainActivity : Activity() {
                 dialog.dismiss(); status.text="Applying raster symbology…"
                 Thread {
                     try {
-                        GdalEngine.renderRaster(raster.sourcePath,raster.pngPath,newBand,newRenderer,newRamp,newReverse)
+                        val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
+                        GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse)
+                        raster.pngPath=styledPreview.absolutePath
                         raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse
                         runOnUiThread { render();refresh();status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • ${ramps[newRamp]}" }
                     } catch(e:Exception){runOnUiThread{message("Could not apply raster symbology:\n${e.message}")}}
