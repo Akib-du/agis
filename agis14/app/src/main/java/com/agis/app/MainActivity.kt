@@ -38,6 +38,7 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
@@ -870,9 +871,20 @@ class MainActivity : Activity() {
             if (!layer.visible) return@forEachIndexed
             val source = GeoJsonSource(sourceId, FeatureCollection.fromJson(GeoJson.encode(layer)))
             style.addSource(source)
-            style.addLayer(FillLayer(fillId, sourceId).withProperties(PropertyFactory.fillColor("#70A7D8"), PropertyFactory.fillOpacity(0.32f)))
-            style.addLayer(LineLayer(lineId, sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
-            style.addLayer(CircleLayer(pointId, sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
+            val sym = layer.symbology
+            val fillColorExpression = vectorColorExpression(layer, sym.fillColor)
+            val lineColorExpression = vectorColorExpression(layer, sym.lineColor)
+            val pointColorExpression = vectorColorExpression(layer, sym.pointColor)
+            style.addLayer(FillLayer(fillId, sourceId).withProperties(
+                PropertyFactory.fillColor(fillColorExpression), PropertyFactory.fillOpacity(sym.opacity),
+                PropertyFactory.fillOutlineColor(sym.outlineColor)))
+            style.addLayer(LineLayer(lineId, sourceId).withProperties(
+                PropertyFactory.lineColor(lineColorExpression), PropertyFactory.lineWidth(sym.lineWidth),
+                PropertyFactory.lineOpacity(sym.opacity)))
+            style.addLayer(CircleLayer(pointId, sourceId).withProperties(
+                PropertyFactory.circleColor(pointColorExpression), PropertyFactory.circleRadius(sym.pointSize),
+                PropertyFactory.circleOpacity(sym.opacity), PropertyFactory.circleStrokeColor(sym.outlineColor),
+                PropertyFactory.circleStrokeWidth(1.2f)))
         }
         runCatching { style.removeLayer("agis_selected_line"); style.removeLayer("agis_selected_fill"); style.removeSource("agis_selected_source") }
         runCatching { style.removeLayer("agis_vertex_handles"); style.removeSource("agis_vertex_handles_source") }
@@ -929,6 +941,7 @@ class MainActivity : Activity() {
                     text = "■  ${layer.name}\n    ${layer.features.size} features · ${layer.geometryType}"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3)
                     setOnClickListener { active = i; selectedLayer = i; showTable() }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(smallButton("Style") { active = i; showVectorSymbology(layer) })
                 row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
                 row.addView(smallButton("⋮") { active = i; layerMenu() })
                 contents.addView(row)
@@ -944,13 +957,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Attribute table", "Rename", "Export GeoJSON", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Rename", "Export GeoJSON", "Zoom to layer", "Create feature", "Remove layer")) {
         when (it) {
-            0 -> showTable()
-            1 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
-            2 -> saveGeoJson(); 3 -> zoomLayer()
-            4 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            5 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            0 -> showVectorSymbology(layers[active])
+            1 -> showTable()
+            2 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
+            3 -> saveGeoJson(); 4 -> zoomLayer()
+            5 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
+            6 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
     }
 
@@ -1204,6 +1218,125 @@ class MainActivity : Activity() {
     }
 
 
+
+
+    private fun vectorColorExpression(layer: GisLayer, fallback: String): Expression {
+        val sym = layer.symbology
+        if (sym.renderer == 0 || sym.attributeField.isBlank()) return Expression.color(Color.parseColor(fallback))
+        val field = sym.attributeField
+        val values = layer.features.mapNotNull { it.attributes[field]?.takeIf { v -> v.isNotBlank() } }.distinct()
+        val rampColors = vectorRampColors(sym.colorRamp)
+        if (sym.renderer == 1) {
+            val args = mutableListOf<Expression>(Expression.get(field))
+            values.take(12).forEachIndexed { index, value ->
+                args.add(Expression.literal(value))
+                args.add(Expression.color(Color.parseColor(rampColors[index % rampColors.size])))
+            }
+            args.add(Expression.color(Color.parseColor(fallback)))
+            return Expression("match", *args.toTypedArray())
+        }
+        val numeric = values.mapNotNull { it.toDoubleOrNull() }
+        if (numeric.isEmpty()) return Expression.color(Color.parseColor(fallback))
+        val min = numeric.minOrNull() ?: return Expression.color(Color.parseColor(fallback))
+        val max = numeric.maxOrNull() ?: return Expression.color(Color.parseColor(fallback))
+        if (max <= min) return Expression.color(Color.parseColor(rampColors.last()))
+        val args = mutableListOf<Expression>(Expression.get(field), Expression.color(Color.parseColor(rampColors.first())))
+        for (i in 1..4) {
+            args.add(Expression.literal(min + (max - min) * i / 5.0))
+            args.add(Expression.color(Color.parseColor(rampColors[i.coerceAtMost(rampColors.lastIndex)])))
+        }
+        return Expression("step", *args.toTypedArray())
+    }
+
+    private fun vectorRampColors(index: Int): List<String> = when (index) {
+        1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
+        2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB")
+        3 -> listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD")
+        4 -> listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921")
+        else -> listOf("#313695", "#4575B4", "#FFFFBF", "#F46D43", "#A50026")
+    }
+
+    private fun showVectorSymbology(layer: GisLayer) {
+        val sym = layer.symbology
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+        }
+        fun heading(label: String) {
+            panel.addView(TextView(this).apply {
+                text = label.uppercase(Locale.ROOT); textSize = 11f; setTextColor(0xff9db5c8.toInt())
+                setTypeface(null, 1); setPadding(0, dp(9), 0, dp(3))
+            })
+        }
+        fun spinner(label: String, items: List<String>, selected: Int): Spinner {
+            heading(label)
+            return Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+                setSelection(selected.coerceIn(items.indices))
+            }.also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(42))) }
+        }
+        val geometry = layer.geometryType.lowercase(Locale.ROOT)
+        val isPoint = geometry.contains("point")
+        val isPolygon = geometry.contains("polygon")
+        val renderer = spinner("Primary symbology", listOf("Single Symbol", "Unique Values", "Graduated Colors"), sym.renderer)
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct().ifEmpty { listOf("(No attributes)") }
+        val field = spinner(if (sym.renderer == 2) "Value field (numeric)" else "Value field", fields,
+            fields.indexOf(sym.attributeField).coerceAtLeast(0))
+        val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu")
+        val ramp = spinner("Color scheme", ramps, sym.colorRamp)
+        val palette = listOf("#70A7D8", "#2D9CDB", "#27AE60", "#F2994A", "#9B51E0", "#D65B48", "#F2C94C", "#16A085")
+        val baseColor = spinner(if (isPoint) "Marker fill" else if (isPolygon) "Polygon fill" else "Line color",
+            palette, palette.indexOf(if (isPoint) sym.pointColor else if (isPolygon) sym.fillColor else sym.lineColor).coerceAtLeast(0))
+        val outline = spinner("Outline / stroke color", palette, palette.indexOf(sym.outlineColor).coerceAtLeast(0))
+        heading("Opacity • \${(sym.opacity * 100).toInt()}%")
+        val opacity = SeekBar(this).apply { max = 100; progress = (sym.opacity * 100).toInt() }
+        panel.addView(opacity, LinearLayout.LayoutParams(-1, dp(36)))
+        heading(if (isPoint) "Marker size" else "Line width")
+        val thickness = SeekBar(this).apply {
+            max = 30
+            progress = if (isPoint) (sym.pointSize * 2).toInt().coerceIn(1, 30) else (sym.lineWidth * 2).toInt().coerceIn(1, 30)
+        }
+        panel.addView(thickness, LinearLayout.LayoutParams(-1, dp(36)))
+        val outlineRow = TextView(this).apply {
+            text = if (isPolygon) "Polygon outline enabled" else if (isPoint) "Marker outline enabled" else "Stroke styling enabled"
+            textSize = 11f; setTextColor(uiText); setPadding(0, dp(4), 0, dp(4))
+        }
+        panel.addView(outlineRow)
+        renderer.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                field.isEnabled = position != 0
+                ramp.isEnabled = position != 0
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Symbology  /  \${layer.name}")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null).setNeutralButton("Reset", null)
+            .setPositiveButton("Apply", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                sym.renderer = renderer.selectedItemPosition
+                sym.attributeField = if (sym.renderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
+                sym.colorRamp = ramp.selectedItemPosition
+                val color = palette[baseColor.selectedItemPosition]
+                if (isPoint) sym.pointColor = color else if (isPolygon) sym.fillColor = color else sym.lineColor = color
+                sym.outlineColor = palette[outline.selectedItemPosition]
+                sym.opacity = opacity.progress / 100f
+                if (isPoint) sym.pointSize = (thickness.progress.coerceAtLeast(1) / 2f)
+                else sym.lineWidth = (thickness.progress.coerceAtLeast(1) / 2f)
+                render(); refresh()
+                status.text = "\${layer.name} • \${listOf("Single Symbol", "Unique Values", "Graduated Colors")[sym.renderer]} applied"
+                dialog.dismiss()
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                sym.renderer = 0; sym.attributeField = ""; sym.colorRamp = 0
+                sym.fillColor = "#70A7D8"; sym.lineColor = "#1769AA"; sym.pointColor = "#D65B48"
+                sym.outlineColor = "#233746"; sym.opacity = 0.32f; sym.lineWidth = 2.5f; sym.pointSize = 5f
+                dialog.dismiss(); render(); refresh()
+            }
+        }
+        dialog.show()
+    }
 
     private fun chooseRasterSymbology() {
         if (rasters.isEmpty()) { message("Load a raster first"); return }
