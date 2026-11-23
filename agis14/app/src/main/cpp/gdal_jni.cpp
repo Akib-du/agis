@@ -231,6 +231,11 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     if (!memDriver || !pngDriver) { GDALClose(ds); return env->NewStringUTF("ERROR: GDAL MEM or PNG driver is unavailable."); }
     GDALDataset* mem = memDriver->Create("", outW, outH, 4, GDT_Byte, nullptr);
     if (!mem) { GDALClose(ds); return env->NewStringUTF("ERROR: Could not create raster preview image."); }
+    // Explicit color interpretations ensure PNG CreateCopy writes real RGBA data.
+    mem->GetRasterBand(1)->SetColorInterpretation(GCI_RedBand);
+    mem->GetRasterBand(2)->SetColorInterpretation(GCI_GreenBand);
+    mem->GetRasterBand(3)->SetColorInterpretation(GCI_BlueBand);
+    mem->GetRasterBand(4)->SetColorInterpretation(GCI_AlphaBand);
     std::vector<unsigned char> rgba(count);
 
     auto palette = [&](double t, int ramp, bool reverse) -> std::array<unsigned char, 3> {
@@ -282,6 +287,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         }
     }
     char** options = nullptr;
+    mem->FlushCache();
     GDALDataset* png = pngDriver->CreateCopy(outPath.c_str(), mem, FALSE, options, nullptr, nullptr);
     GDALClose(mem);
     GDALClose(ds);
