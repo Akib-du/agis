@@ -61,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var contents: LinearLayout
     private lateinit var ribbonPanel: LinearLayout
     private lateinit var status: TextView
+    private lateinit var toolProgressView: LinearLayout
+    private lateinit var toolProgressLabel: TextView
+    private val rasterStyleIds = mutableMapOf<String, Pair<String, String>>()
     private lateinit var coordinateReadout: TextView
     private var mode: String? = null
     private val sketch = mutableListOf<LatLng>()
@@ -181,6 +184,23 @@ class MainActivity : Activity() {
         }
         mapFrame.addView(coordinateReadout, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.BOTTOM).apply {
             leftMargin = dp(8); bottomMargin = dp(8)
+        })
+        toolProgressView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(7), dp(12), dp(7))
+            background = rounded(0xee1c2b38.toInt(), dp(9))
+            elevation = dp(8).toFloat()
+        }
+        toolProgressView.addView(ProgressBar(this).apply { isIndeterminate = true },
+            LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
+        toolProgressLabel = TextView(this).apply {
+            text = "Processing…"; textSize = 11f; setTextColor(Color.WHITE); maxLines = 1
+        }
+        toolProgressView.addView(toolProgressLabel)
+        mapFrame.addView(toolProgressView, FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT or Gravity.BOTTOM).apply {
+            rightMargin = dp(8); bottomMargin = dp(8)
         })
         workspace.addView(mapFrame, LinearLayout.LayoutParams(0, -1, 1f))
         val rightGrip = splitter()
@@ -804,6 +824,7 @@ class MainActivity : Activity() {
     private fun importRaster(file: File, displayName: String) {
         if (!GdalEngine.available) { message("Raster display requires the native GDAL engine.\n\n${GdalEngine.status()}"); return }
         status.text = "Rendering raster preview with GDAL…"
+        showToolProgress("Loading raster layer")
         Thread {
             try {
                 val png = File(cacheDir, "${file.nameWithoutExtension}_${System.currentTimeMillis()}_preview.png")
@@ -826,10 +847,11 @@ class MainActivity : Activity() {
                     val centerLat = (overlay.topLeftLat + overlay.topRightLat + overlay.bottomRightLat + overlay.bottomLeftLat) / 4.0
                     map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(centerLat, centerLon), 12.0))
                     status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
+                    hideToolProgress()
                 }
             } catch (e: Exception) {
                 val details = runCatching { GdalEngine.inspect(file.absolutePath) }.getOrElse { e.message ?: "Raster import error" }
-                runOnUiThread { message("Raster could not be rendered.\n\n${e.message}\n\n$details") }
+                runOnUiThread { hideToolProgress(); message("Raster could not be rendered.\n\n${e.message}\n\n$details") }
             }
         }.start()
     }
@@ -937,17 +959,24 @@ class MainActivity : Activity() {
 
     private fun render() {
         val style = map?.style ?: return
-        rasters.forEachIndexed { i, raster ->
-            val sourceId = "agis_raster_source_$i"; val layerId = "agis_raster_layer_$i"
-            runCatching { style.removeLayer(layerId) }; runCatching { style.removeSource(sourceId) }
-            if (!raster.visible) return@forEachIndexed
-            val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return@forEachIndexed
+        rasters.forEach { raster ->
+            val previous = rasterStyleIds[raster.id]
+            if (previous != null) {
+                runCatching { style.removeLayer(previous.second) }
+                runCatching { style.removeSource(previous.first) }
+            }
+            if (!raster.visible) { rasterStyleIds.remove(raster.id); return@forEach }
+            val suffix = raster.pngPath.hashCode().toUInt().toString(16)
+            val sourceId = "agis_raster_source_" + raster.id + "_" + suffix
+            val layerId = "agis_raster_layer_" + raster.id + "_" + suffix
+            val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return@forEach
             val quad = LatLngQuad(
                 LatLng(raster.topLeftLat, raster.topLeftLon), LatLng(raster.topRightLat, raster.topRightLon),
                 LatLng(raster.bottomRightLat, raster.bottomRightLon), LatLng(raster.bottomLeftLat, raster.bottomLeftLon)
             )
             style.addSource(ImageSource(sourceId, quad, bitmap))
             style.addLayer(RasterLayer(layerId, sourceId))
+            rasterStyleIds[raster.id] = sourceId to layerId
         }
         layers.forEachIndexed { i, layer ->
             val sourceId = "agis_vector_source_$i"; val fillId = "agis_vector_fill_$i"; val lineId = "agis_vector_line_$i"; val pointId = "agis_vector_point_$i"
@@ -1509,6 +1538,21 @@ class MainActivity : Activity() {
         menu("Choose raster • Symbology", rasters.map { it.name }) { index -> showRasterSymbology(rasters[index]) }
     }
 
+    private fun showToolProgress(label: String) {
+        runOnUiThread {
+            if (::toolProgressView.isInitialized) {
+                toolProgressLabel.text = label
+                toolProgressView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun hideToolProgress() {
+        runOnUiThread {
+            if (::toolProgressView.isInitialized) toolProgressView.visibility = View.GONE
+        }
+    }
+
     private fun showRasterSymbology(raster: GisRasterLayer) {
         if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) {
             message("Original raster source is unavailable. Re-add the source raster."); return
@@ -1556,14 +1600,24 @@ class MainActivity : Activity() {
                 val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
                 dialog.dismiss(); status.text="Applying raster symbology…"
+                showToolProgress("Applying raster symbology")
                 Thread {
                     try {
                         val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse)
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse))
+                        check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
+                        val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
                         raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse
-                        runOnUiThread { render();refresh();status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • ${ramps[newRamp]}" }
-                    } catch(e:Exception){runOnUiThread{message("Could not apply raster symbology:\n${e.message}")}}
+                        runOnUiThread {
+                            render()
+                            refresh()
+                            status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • ${ramps[newRamp]}"
+                            hideToolProgress()
+                            if (renderInfo.optInt("width") <= 0) message("Symbology generated, but GDAL returned unusual preview dimensions.")
+                            if (oldPreview.startsWith(cacheDir.absolutePath) && oldPreview != styledPreview.absolutePath) File(oldPreview).delete()
+                        }
+                    } catch(e:Exception){runOnUiThread{hideToolProgress();message("Could not apply raster symbology:\n${e.message}")}}
                 }.start()
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
@@ -1940,22 +1994,28 @@ class MainActivity : Activity() {
     private fun runRasterJob(name: String, extension: String, job: (File) -> String) {
         val output = File(cacheDir, "agis_${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9_-]"), "_")}.$extension")
         status.text = "Processing raster…"
+        showToolProgress(name.replace('_', ' ') + " running")
         Thread {
             val result = runCatching { job(output); output }
             runOnUiThread {
                 result.onSuccess { file ->
+                    status.text = "Raster processing complete • loading output layer…"
+                    if (extension.lowercase(Locale.ROOT) in listOf("tif", "tiff", "img", "vrt", "png", "jpg", "jpeg")) {
+                        importRaster(file, file.nameWithoutExtension)
+                    }
                     pendingRasterOutput = file
+                    hideToolProgress()
                     AlertDialog.Builder(this).setTitle("Raster processing complete")
-                        .setMessage("Output: ${file.name}\n\nAdd to map or export to device storage.")
-                        .setPositiveButton("Add to map") { _, _ -> if (extension in listOf("tif", "tiff", "img", "vrt")) importRaster(file, file.name); pendingRasterOutput = null }
+                        .setMessage("Output automatically added to Contents when it is a supported raster.\n\nOutput: ${file.name}\n\nYou can export it from the layer options.")
+                        .setPositiveButton("OK") { _, _ -> pendingRasterOutput = null }
                         .setNeutralButton("Export file") { _, _ ->
                             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"
                                 putExtra(Intent.EXTRA_TITLE, file.name)
                             }, rasterSaveCode)
-                        }.setNegativeButton("Close", null).show()
-                    status.text = "Raster processing completed"
-                }.onFailure { message("Raster processing failed:\n${it.message}"); status.text = "Raster processing failed" }
+                        }.show()
+                    status.text = "Raster processing completed • output added to Contents"
+                }.onFailure { hideToolProgress(); message("Raster processing failed:\n${it.message}"); status.text = "Raster processing failed" }
             }
         }.start()
     }
