@@ -1532,9 +1532,10 @@ class MainActivity : Activity() {
             row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
             row.setOnClickListener { dialog.dismiss(); chooseSatelliteBands(scene,si) }
             list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
-            if(previewUrl!=null) Thread {
+            val thumbnailUrl=previewUrl
+            if(thumbnailUrl!=null) Thread {
                 val bitmap=runCatching {
-                    val conn=URL(resolveSatelliteAssetUrl(previewUrl)).openConnection() as HttpURLConnection
+                    val conn=URL(resolveSatelliteAssetUrl(thumbnailUrl)).openConnection() as HttpURLConnection
                     conn.connectTimeout=15000; conn.readTimeout=30000
                     conn.inputStream.use { BitmapFactory.decodeStream(it) }.also { conn.disconnect() }
                 }.getOrNull()
