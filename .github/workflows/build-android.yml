@@ -7,7 +7,7 @@ on:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
   push:
-    branches: [main, master, feat/arcgis-pro-ribbon-workspace]
+    branches: [main, master, feat/arcgis-pro-ribbon-workspace, feature/labels-reorder-on-ribbon]
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
