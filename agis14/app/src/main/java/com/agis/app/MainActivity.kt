@@ -205,6 +205,8 @@ class MainActivity : Activity() {
                         "Select" -> selectFeatureAt(p)
                         "MoveFeature" -> moveSelectedFeatureTo(p)
                         "MoveVertex" -> moveSelectedVertexAt(p)
+                        "AddVertex" -> addVertexAt(p)
+                        "DeleteVertex" -> deleteVertexAt(p)
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
@@ -244,7 +246,7 @@ class MainActivity : Activity() {
             "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
             "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
             "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
-            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("DragFeature", "Drag the selected feature on the map to move it") }, "Edit vertices" to { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }, "Move vertex (tap)" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Resize / scale" to { scaleSelectedFeature() }, "Resize by dragging" to { beginMapEdit("DragResize", "Drag the selected feature inward or outward to resize it") }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Edit" -> listOf("Select feature" to { mode = "Select"; status.text = "Tap a feature on the map to select it" }, "Edit attributes" to { editSelectedFeature() }, "Move feature" to { beginMapEdit("DragFeature", "Drag the selected feature on the map to move it") }, "Edit vertices" to { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") }, "Move vertex (tap)" to { beginMapEdit("MoveVertex", "Tap a vertex, then tap its new location") }, "Add vertex" to { if (hasSelectedFeature()) { mode = "AddVertex"; status.text = "Tap a line segment or polygon boundary to add a vertex" } }, "Delete vertex" to { if (hasSelectedFeature()) { mode = "DeleteVertex"; status.text = "Tap a vertex to delete it" } }, "Resize / scale" to { scaleSelectedFeature() }, "Resize by dragging" to { beginMapEdit("DragResize", "Drag the selected feature inward or outward to resize it") }, "Create feature class" to { createLayer() }, "Add field" to { addField() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
             "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject vector" to { reproject() })
             "Raster" -> listOf("Raster toolbox" to { rasterToolbox() })
             "Convert" -> listOf("Conversion toolbox" to { conversionToolbox() })
@@ -1294,6 +1296,70 @@ class MainActivity : Activity() {
             }
         }
         return false
+    }
+
+
+    private fun hasSelectedFeature(): Boolean =
+        selectedLayer in layers.indices && selectedFeature in layers[selectedLayer].features.indices
+
+    private fun addVertexAt(point: LatLng) {
+        if (!hasSelectedFeature()) { mode = null; message("Select a feature first"); return }
+        val feature = layers[selectedLayer].features[selectedFeature]
+        val polygon = feature.geometry as? org.locationtech.jts.geom.Polygon
+        val line = if (polygon != null) polygon.exteriorRing as org.locationtech.jts.geom.LineString
+                   else feature.geometry as? org.locationtech.jts.geom.LineString
+        if (line == null) { message("Add vertex supports LineString and Polygon boundaries"); mode = null; return }
+        val coordinates = line.coordinates.toMutableList()
+        val query = Coordinate(point.longitude, point.latitude)
+        var segment = 0
+        var minDistance = Double.MAX_VALUE
+        for (i in 0 until coordinates.size - 1) {
+            val distance = org.locationtech.jts.geom.LineSegment(coordinates[i], coordinates[i + 1]).distance(query)
+            if (distance < minDistance) { minDistance = distance; segment = i }
+        }
+        coordinates.add(segment + 1, query)
+        val factory = GeometryFactory()
+        val ring = if (polygon != null) {
+            if (!coordinates.first().equals2D(coordinates.last())) coordinates.add(coordinates.first())
+            factory.createLinearRing(coordinates.toTypedArray())
+        } else null
+        feature.geometry = if (polygon != null) {
+            factory.createPolygon(ring!!,
+                Array(polygon.numInteriorRing) { i -> factory.createLinearRing(polygon.getInteriorRingN(i).coordinates) })
+        } else factory.createLineString(coordinates.toTypedArray())
+        mode = null
+        render()
+        status.text = "Vertex added • export the layer to save the edit"
+    }
+
+    private fun deleteVertexAt(point: LatLng) {
+        if (!hasSelectedFeature()) { mode = null; message("Select a feature first"); return }
+        val feature = layers[selectedLayer].features[selectedFeature]
+        val polygon = feature.geometry as? org.locationtech.jts.geom.Polygon
+        val line = if (polygon != null) polygon.exteriorRing as org.locationtech.jts.geom.LineString
+                   else feature.geometry as? org.locationtech.jts.geom.LineString
+        if (line == null) { message("Delete vertex supports LineString and Polygon boundaries"); mode = null; return }
+        val coordinates = line.coordinates.toMutableList()
+        val query = Coordinate(point.longitude, point.latitude)
+        val index = coordinates.indices.minByOrNull { coordinates[it].distance(query) } ?: return
+        val closed = polygon != null
+        if (coordinates.size < if (closed) 5 else 3) {
+            message("Cannot delete vertex: geometry would become invalid")
+            mode = null
+            return
+        }
+        val actual = if (closed && index == coordinates.lastIndex) 0 else index
+        coordinates.removeAt(actual)
+        if (closed) coordinates[coordinates.lastIndex] = coordinates.first()
+        val factory = GeometryFactory()
+        feature.geometry = if (closed) {
+            val shell = factory.createLinearRing(coordinates.toTypedArray())
+            factory.createPolygon(shell,
+                Array(polygon!!.numInteriorRing) { i -> factory.createLinearRing(polygon.getInteriorRingN(i).coordinates) })
+        } else factory.createLineString(coordinates.toTypedArray())
+        mode = null
+        render()
+        status.text = "Vertex deleted • export the layer to save the edit"
     }
 
     private fun moveSelectedFeatureTo(destination: LatLng) {
