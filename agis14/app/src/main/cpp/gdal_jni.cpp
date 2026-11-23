@@ -29,8 +29,17 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeInspect(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
     GDALAllRegister();
-    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
-    if (!ds) return env->NewStringUTF("GDAL could not open this dataset. Check the format and required sidecar files.");
+    CPLResetError();
+    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_RASTER | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
+    if (!ds) {
+        std::ostringstream error;
+        error << "GDAL could not open this dataset.\nPath: " << path << "\nGDAL: " << CPLGetLastErrorMsg() << "\n";
+        GDALDriver* openFileGdb = GetGDALDriverManager()->GetDriverByName("OpenFileGDB");
+        GDALDriver* fileGdb = GetGDALDriverManager()->GetDriverByName("FileGDB");
+        error << "OpenFileGDB driver: " << (openFileGdb ? "available" : "NOT REGISTERED") << "\n";
+        error << "FileGDB driver: " << (fileGdb ? "available" : "not installed");
+        return env->NewStringUTF(error.str().c_str());
+    }
     std::ostringstream out;
     out << "Driver: " << (ds->GetDriver() ? ds->GetDriver()->GetDescription() : "unknown") << "\n";
     if (ds->GetRasterCount() > 0) {
@@ -60,7 +69,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeVectorLayers(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
     GDALAllRegister();
-    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR, nullptr, nullptr, nullptr));
+    CPLResetError();
+    GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("");
     std::ostringstream out;
     for (int i = 0; i < ds->GetLayerCount(); ++i) {
