@@ -686,11 +686,23 @@ class MainActivity : Activity() {
     }
 
     private fun saveProject() {
-        val camera = map?.cameraPosition
-        val target = camera?.target ?: LatLng(23.81, 90.41)
-        pendingDocument = GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0)
+        pendingDocument = projectSnapshot()
+        val uri = currentProjectUri
+        if (uri != null) {
+            try {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(pendingDocument!!.toByteArray()) }
+                status.text = "Project saved"
+            } catch (e: Exception) {
+                message("Could not save project. Use Save As to choose another location.\\n\\n${e.message}")
+            }
+        } else saveProjectAs()
+    }
+
+    private fun saveProjectAs() {
+        pendingDocument = projectSnapshot()
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"; putExtra(Intent.EXTRA_TITLE, "aGIS_Project.agis")
+            addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "aGIS_Project.agis")
         }, projectSaveCode)
     }
 
@@ -760,11 +772,17 @@ class MainActivity : Activity() {
         val uri = data.data ?: return
         try {
             when (requestCode) {
-                projectSaveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "{}").toByteArray()) }; status.text = "Project saved (vector layers and map view)" }
+                projectSaveCode -> {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { it.write((pendingDocument ?: "{}").toByteArray()) }
+                    currentProjectUri = uri
+                    status.text = "Project saved • ${displayName(uri)}"
+                }
                 projectOpenCode -> {
                     val loaded = contentResolver.openInputStream(uri)!!.bufferedReader().use { GisProject.decode(it.readText()) }
                     layers.clear(); layers.addAll(loaded.layers); active = loaded.activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
-                    rasters.clear(); render(); refresh()
+                    rasters.clear(); currentProjectUri = uri
+                    undoHistory.clear(); redoHistory.clear()
+                    render(); refresh()
                     map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loaded.latitude, loaded.longitude), loaded.zoom))
                     status.text = "Project opened • ${layers.size} vector layers (raster previews are not yet stored in .agis projects)"
                 }
