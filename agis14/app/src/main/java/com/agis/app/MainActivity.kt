@@ -401,9 +401,9 @@ class MainActivity : Activity() {
                 Triple("▤", "Print") { showLayout() }
             )
             else -> listOf(
-                Triple("ⓘ", "About aGIS") { message("aGIS • Android GIS workspace with GDAL, NumPy and Rasterio") },
-                Triple("⚙", "GDAL Status") { message(GdalEngine.status()) },
-                Triple("⌘", "Python Status") { message(PythonEngine.numpyStatus(this)) }
+                Triple("ⓘ", "About aGIS") { message("aGIS • A mobile GIS workspace for viewing, managing, analysing and exporting spatial data.") },
+                Triple("▤", "Getting Started") { message("GETTING STARTED\n\n1. Open Data to add raster or vector datasets.\n2. Use Contents to manage layer visibility, order and symbology.\n3. Use Analysis and Imagery for GIS and raster processing tools.\n4. Use Insert or View > Layout to create and export map layouts.\n5. Use Share or Data > Export to export maps and datasets.") },
+                Triple("⌕", "Supported Data") { message("VECTOR\nGeoJSON, KML, GeoPackage, Shapefile (ZIP with companion files), and File Geodatabase.\n\nRASTER\nGeoTIFF, TIFF, IMG and VRT.\n\nRaster export supports GeoTIFF, PNG, JPEG and VRT.") }
             )
         }
         tools.forEach { (symbol, label, action) -> ribbonTool(symbol, label, action) }
