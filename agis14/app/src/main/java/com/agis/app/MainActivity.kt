@@ -2825,6 +2825,13 @@ class MainActivity : Activity() {
             background = rounded(0xff17222d.toInt(), dp(6))
         }
         panel.addView(editor, LinearLayout.LayoutParams(-1, dp(230)))
+        val signatureHint = TextView(this).apply {
+            text = "Python IntelliSense • type agis. / np. / pd. / plt. or press Ctrl+Space"
+            textSize = 10f; setTextColor(0xff83b9df.toInt())
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            setBackgroundColor(0xff243545.toInt())
+        }
+        panel.addView(signatureHint, LinearLayout.LayoutParams(-1, dp(30)))
         val output = TextView(this).apply {
             text = "Output will appear here."; textSize = 11f
             setTextColor(uiText); setPadding(dp(8), dp(7), dp(8), dp(7))
@@ -2889,17 +2896,6 @@ class MainActivity : Activity() {
             layerDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(420))
         }
 
-        editor.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) {
-                val cursor = editor.selectionStart
-                if (cursor > 0 && cursor <= (s?.length ?: 0) && s?.get(cursor - 1) == '=') {
-                    editor.post { if (editor.hasFocus()) showLayerSuggestions() }
-                }
-            }
-        })
-
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
         }
@@ -2933,12 +2929,8 @@ class MainActivity : Activity() {
             .setNegativeButton("Close", null).create()
         dialog.show()
         dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92).toInt(), -2)
-        editor.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == android.view.KeyEvent.KEYCODE_SPACE &&
-                event.isCtrlPressed && event.action == android.view.KeyEvent.ACTION_DOWN) {
-                showLayerSuggestions()
-                true
-            } else false
+        PythonIntelliSense.attach(this, editor, signatureHint) {
+            showLayerSuggestions()
         }
     }
 
