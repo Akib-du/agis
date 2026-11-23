@@ -219,7 +219,8 @@ jobs:
               extensions = [n for n in names if n.startswith("matplotlib/") and n.endswith(".so")]
               assert len(extensions) == 8, f"Expected 8 native Matplotlib modules, got {len(extensions)}"
               assert "matplotlib.libs/libc++_shared-d523468d.so" in names, "Bundled C++ runtime missing"
-              print(f"Validated Matplotlib {3.11 + 0.1:.1f} wheel: {len(extensions)} native modules, {wheel.stat().st_size:,} bytes")
+              version = next(line.split(": ", 1)[1] for line in metadata.splitlines() if line.startswith("Version:"))
+              print(f"Validated Matplotlib {version} wheel: {len(extensions)} native modules, {wheel.stat().st_size:,} bytes")
           PY
 
       - name: Set up Gradle 8.9
@@ -277,6 +278,9 @@ jobs:
           assert any(p.name.startswith("_base.cpython-313") for p in python_native), "Rasterio native extensions missing"
           assert any(p.name.startswith("_gdal.cpython-313") for p in python_native), "GDAL/osgeo native bindings missing"
           assert any(p.name.startswith("_gdal_array.cpython-313") for p in python_native), "GDAL NumPy array binding missing"
+          assert any(p.name.startswith("_c_internal_utils.cpython-313") for p in python_native), "Matplotlib native extension missing"
+          assert any(p.name.startswith("_backend_agg.cpython-313") for p in python_native), "Matplotlib Agg backend missing"
+          assert any(p.name.startswith("ft2font.cpython-313") for p in python_native), "Matplotlib font extension missing"
           PY
 
       - name: Upload debug APK
