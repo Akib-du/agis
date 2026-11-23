@@ -26,7 +26,8 @@ object GisProject {
                     .put("outlineColor", layer.symbology.outlineColor)
                     .put("opacity", layer.symbology.opacity.toDouble())
                     .put("lineWidth", layer.symbology.lineWidth.toDouble())
-                    .put("pointSize", layer.symbology.pointSize.toDouble()))
+                    .put("pointSize", layer.symbology.pointSize.toDouble())
+                    .put("customColorRamp", JSONArray().also { colors -> layer.symbology.customColorRamp.forEach { colors.put(it) } }))
                 .put("geojson", GeoJson.encode(layer)))
         }
         return JSONObject()
@@ -57,7 +58,12 @@ object GisProject {
             val style = item.optJSONObject("symbology") ?: JSONObject()
             layer.symbology.renderer = style.optInt("renderer", 0).coerceIn(0, 2)
             layer.symbology.attributeField = style.optString("attributeField", "")
-            layer.symbology.colorRamp = style.optInt("colorRamp", 0).coerceIn(0, 4)
+            layer.symbology.colorRamp = style.optInt("colorRamp", 0).coerceIn(0, 5)
+            style.optJSONArray("customColorRamp")?.let { colors ->
+                val saved = (0 until colors.length()).map { colors.optString(it) }
+                    .filter { it.matches(Regex("#[0-9A-Fa-f]{6}")) }
+                if (saved.size >= 2) layer.symbology.customColorRamp = saved
+            }
             layer.symbology.fillColor = style.optString("fillColor", "#70A7D8")
             layer.symbology.lineColor = style.optString("lineColor", "#1769AA")
             layer.symbology.pointColor = style.optString("pointColor", "#D65B48")
