@@ -29,7 +29,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeInspect(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
     GDALAllRegister();
-    CPLResetError();
+    CPLErrorReset();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_RASTER | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
     if (!ds) {
         std::ostringstream error;
@@ -69,7 +69,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeVectorLayers(JNIEnv* env, jobject, jstring jpath) {
     const std::string path = jstringValue(env, jpath);
     GDALAllRegister();
-    CPLResetError();
+    CPLErrorReset();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("");
     std::ostringstream out;
