@@ -96,3 +96,10 @@ object PythonEngine {
             .callAttr("export_vector_geojson", geojson, name, outputDir, format).toString()
     }
 }
+
+    fun rasterClipByLayer(context: Context, input: String, output: String,
+                          geoJson: String, mode: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_clip_by_geojson", input, output, geoJson, mode).toString()
+    }
