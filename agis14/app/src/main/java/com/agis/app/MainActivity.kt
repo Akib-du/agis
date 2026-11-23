@@ -636,16 +636,68 @@ class MainActivity : Activity() {
 
     private fun importGdbTree(treeUri: Uri) {
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: error("Could not open the selected folder")
-        val rootName = rootDoc.name ?: "FileGeodatabase"
-        status.text = "Copying selected geodatabase folder into app storage…"
+        val rootName = rootDoc.name ?: "Selected folder"
+        status.text = "Searching folder for .gdb datasets…"
         Thread {
             try {
-                val target = File(cacheDir, "gdb_${System.currentTimeMillis()}").apply { mkdirs() }
-                val copied = copyDocumentTree(rootDoc, target)
-                val gdb = if (copied.isDirectory && copied.name.endsWith(".gdb", true)) copied
-                    else copied.walkTopDown().firstOrNull { it.isDirectory && it.name.endsWith(".gdb", true) } ?: copied
-                runOnUiThread { importOgrDataset(gdb.absolutePath, rootName) }
-            } catch (e: Exception) { runOnUiThread { message("Could not copy File Geodatabase: ${e.message}") } }
+                val gdbDocuments = mutableListOf<DocumentFile>()
+                fun findGdbFolders(folder: DocumentFile) {
+                    if (!folder.isDirectory) return
+                    if (folder.name?.endsWith(".gdb", ignoreCase = true) == true) {
+                        gdbDocuments.add(folder)
+                        return
+                    }
+                    folder.listFiles().filter { it.isDirectory }.forEach { findGdbFolders(it) }
+                }
+                findGdbFolders(rootDoc)
+                if (gdbDocuments.isEmpty()) {
+                    throw IllegalArgumentException("No .gdb directory found inside $rootName. Select the parent folder containing one or more .gdb folders.")
+                }
+                val copied = gdbDocuments.mapIndexed { index, document ->
+                    val target = File(cacheDir, "gdb_${System.currentTimeMillis()}_$index").apply { mkdirs() }
+                    copyDocumentTree(document, target)
+                }
+                runOnUiThread {
+                    status.text = "Found ${copied.size} GDB folder(s) • loading all vector layers…"
+                    importMultipleGdbs(copied)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { message("Could not scan/copy the selected folder.\n\n${e.message}") }
+            }
+        }.start()
+    }
+
+    private fun importMultipleGdbs(gdbFolders: List<File>) {
+        Thread {
+            val imported = mutableListOf<GisLayer>()
+            val errors = mutableListOf<String>()
+            var totalLayers = 0
+            gdbFolders.forEach { gdb ->
+                val names = runCatching { GdalEngine.vectorLayers(gdb.absolutePath) }
+                    .getOrElse { errors.add("${gdb.name}: ${it.message}"); emptyList() }
+                if (names.isEmpty()) {
+                    errors.add("${gdb.name}: no vector layers. ${GdalEngine.inspect(gdb.absolutePath)}")
+                } else {
+                    totalLayers += names.size
+                    names.forEach { layerName ->
+                        try {
+                            val layer = GeoJson.parse(GdalEngine.readVector(gdb.absolutePath, layerName), layerName)
+                            layer.crs = "EPSG:4326"
+                            imported.add(layer)
+                        } catch (e: Exception) { errors.add("$layerName (${gdb.name}): ${e.message}") }
+                    }
+                }
+            }
+            runOnUiThread {
+                layers.addAll(imported)
+                if (imported.isNotEmpty()) { active = layers.lastIndex; render(); refresh() }
+                status.text = "GDB import complete • ${gdbFolders.size} GDB(s), ${imported.size}/$totalLayers layers loaded"
+                if (errors.isNotEmpty()) {
+                    message("Loaded ${imported.size} layer(s). Some items could not be read:\n\n${errors.joinToString("\n\n")}")
+                } else if (imported.isEmpty()) {
+                    message("No vector layers were found in the selected GDB folder(s).")
+                }
+            }
         }.start()
     }
 
