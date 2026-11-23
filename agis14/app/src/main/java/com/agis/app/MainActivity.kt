@@ -557,24 +557,43 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importOgrDataset(path: String, display: String) {
+    private fun importOgrDataset(path: String, display: String, loadAll: Boolean = false) {
         if (!GdalEngine.available) { message("OGR vector import needs the native GDAL engine.\n\n${GdalEngine.status()}"); return }
         val names = GdalEngine.vectorLayers(path)
-        if (names.isEmpty()) { message("GDAL did not find a readable vector layer in $display. Confirm the format and required files."); return }
-        fun readLayer(layerName: String) {
-            status.text = "Reading vector layer $layerName…"
-            Thread {
-                try {
-                    val imported = GeoJson.parse(GdalEngine.readVector(path, layerName), layerName)
-                    imported.crs = "EPSG:4326"
-                    runOnUiThread {
-                        addImportedVector(imported)
-                        status.text = "Imported ${imported.name} • ${imported.features.size} features • transformed to WGS84 for map display"
-                    }
-                } catch (e: Exception) { runOnUiThread { message("Vector import failed: ${e.message}") } }
-            }.start()
+        if (names.isEmpty()) {
+            message("No readable vector layers found in $display.\n\n${GdalEngine.inspect(path)}\n\nConfirm that the complete .gdb folder and its internal files were selected.")
+            return
         }
-        if (names.size == 1) readLayer(names.first()) else menu("Choose vector layer • $display", names) { index -> readLayer(names[index]) }
+        if (loadAll) {
+            importVectorLayers(path, display, names)
+        } else if (names.size == 1) {
+            importVectorLayers(path, display, names)
+        } else {
+            menu("Choose vector layer • $display", names) { index ->
+                importVectorLayers(path, display, listOf(names[index]))
+            }
+        }
+    }
+
+    private fun importVectorLayers(path: String, display: String, names: List<String>) {
+        status.text = "Importing ${names.size} layer(s) from $display…"
+        Thread {
+            val imported = mutableListOf<GisLayer>()
+            val errors = mutableListOf<String>()
+            names.forEach { layerName ->
+                try {
+                    val layer = GeoJson.parse(GdalEngine.readVector(path, layerName), layerName)
+                    layer.crs = "EPSG:4326"
+                    imported.add(layer)
+                } catch (e: Exception) { errors.add("$layerName: ${e.message}") }
+            }
+            runOnUiThread {
+                layers.addAll(imported)
+                if (imported.isNotEmpty()) { active = layers.lastIndex; render(); refresh() }
+                status.text = "Imported ${imported.size}/${names.size} layers from $display"
+                if (errors.isNotEmpty()) message("Some layers failed to import:\n\n${errors.joinToString("\n")}")
+            }
+        }.start()
     }
 
     private fun addImportedVector(layer: GisLayer) {
