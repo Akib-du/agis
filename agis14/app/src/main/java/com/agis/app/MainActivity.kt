@@ -40,6 +40,7 @@ import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
 import org.maplibre.geojson.FeatureCollection
@@ -1398,8 +1399,10 @@ class MainActivity : Activity() {
             val lineId = "agis_vector_line_$i"
             val pointSourceId = "agis_vector_point_source_$i"
             val pointId = "agis_vector_point_$i"
+            val labelId = "agis_vector_label_$i"
 
             // Remove all previous render layers/sources before rebuilding this vector layer.
+            runCatching { style.removeLayer(labelId) }
             runCatching { style.removeLayer(pointId) }
             runCatching { style.removeLayer(lineId) }
             runCatching { style.removeLayer(fillId) }
@@ -1427,6 +1430,19 @@ class MainActivity : Activity() {
                 it.geometry is org.locationtech.jts.geom.Point ||
                     it.geometry is org.locationtech.jts.geom.MultiPoint
             }
+            if (layer.symbology.labelsEnabled && layer.symbology.labelField.isNotBlank() &&
+                layer.features.any { it.attributes.containsKey(layer.symbology.labelField) }) {
+                val labelStyle = layer.symbology
+                style.addLayer(SymbolLayer(labelId, sourceId).withProperties(
+                    PropertyFactory.textField(Expression.get(labelStyle.labelField)),
+                    PropertyFactory.textSize(labelStyle.labelSize),
+                    PropertyFactory.textColor(labelStyle.labelColor),
+                    PropertyFactory.textHaloColor(labelStyle.labelHaloColor),
+                    PropertyFactory.textHaloWidth(labelStyle.labelHaloWidth),
+                    PropertyFactory.textAllowOverlap(false)
+                ))
+            }
+
             if (pointFeatures.isNotEmpty()) {
                 val pointOnlyLayer = GisLayer(
                     id = layer.id,
