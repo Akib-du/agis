@@ -124,6 +124,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private var pendingExternalRaster: Uri? = null
+    private var pendingImageryPolygon: List<LatLng>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -335,6 +336,7 @@ class MainActivity : Activity() {
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { pushUndo(); addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "MultiPoint", "Line", "Polygon" -> { sketch.add(p); renderSketchOverlay(); status.text = "$mode sketch: " + sketch.size + " vertices • Edit > Finish Sketch" }
+                        "ImageryAOI" -> { sketch.add(p); renderSketchOverlay(); status.text = "Imagery AOI: " + sketch.size + " vertices • Data > Download Imagery to finish" }
                         else -> { }
                     }
                     true
@@ -476,10 +478,10 @@ class MainActivity : Activity() {
                 Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
                 Triple("◉", "NDVI") { rasterToolbox() }, Triple("✣", "Combination") { rasterToolbox() },
                 Triple("▦", "Classification") { rasterToolbox() }, Triple("☼", "Enhancement") { rasterToolbox() },
-                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
+                Triple("▩", "Mosaic") { rasterToolbox() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
-                Triple("＋", "Add Data") { openData() }, Triple("🌐", "Download DEM") { openOpenTopographyDialog() }, Triple("📁", "Add Folder") { openGdbFolder() },
+                Triple("＋", "Add Data") { openData() }, Triple("🌐", "Download DEM") { openOpenTopographyDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("📁", "Add Folder") { openGdbFolder() },
                 Triple("▤", "Geodatabase") { openGdbFolder() }, Triple("⇧", "Export") { conversionToolbox() },
                 Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
@@ -1258,7 +1260,7 @@ class MainActivity : Activity() {
         val key = field("Enter API key", prefs.getString("api_key", "") ?: "")
         key.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         label("DEM product")
-        val products = listOf("COP30", "COP90", "SRTMGL1", "SRTMGL3", "ALOS")
+        val products = listOf("COP30", "SRTMGL1", "SRTMGL3", "AW3D30 (ALOS 30m)")
         val product = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, products)
             setSelection(prefs.getInt("product_index", 0).coerceIn(products.indices))
@@ -1339,7 +1341,7 @@ class MainActivity : Activity() {
                 }
                 val safeName = filename.text.toString().trim().ifBlank { "dem_download" }
                     .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                val productName = products[product.selectedItemPosition]
+                val productName = listOf("COP30", "SRTMGL1", "SRTMGL3", "AW3D30")[product.selectedItemPosition]
                 prefs.edit().putString("api_key", api).putInt("product_index", product.selectedItemPosition).apply()
                 dialog.dismiss()
                 downloadOpenTopographyDem(api, productName, bounds, safeName)
@@ -1403,6 +1405,156 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+
+
+    private fun openSatelliteImageryDialog() {
+        if (mode == "ImageryAOI") {
+            if (sketch.size < 3) { message("Draw at least three polygon vertices first."); return }
+            pendingImageryPolygon = sketch.toList()
+            sketch.clear(); mode = null; renderSketchOverlay()
+            status.text = "Polygon AOI captured"
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14),dp(6),dp(14),dp(4)) }
+        fun label(t:String) { panel.addView(TextView(this).apply { text=t; textSize=11f; setTextColor(uiMuted); setPadding(0,dp(7),0,dp(3)) }) }
+        fun field(h:String,v:String,n:Boolean=false):EditText {
+            val e=EditText(this).apply { hint=h; setText(v); setSingleLine(true); textSize=13f; setTextColor(uiText); setHintTextColor(uiMuted); setPadding(dp(8),dp(5),dp(8),dp(5)); setBackgroundColor(uiPanel2) }
+            if(n) e.inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            panel.addView(e,LinearLayout.LayoutParams(-1,dp(42))); return e
+        }
+        label("SATELLITE")
+        val sat=Spinner(this)
+        val satNames=listOf("Sentinel-2 L2A","Landsat 7 C2 L2","Landsat 9 C2 L2")
+        sat.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,satNames)
+        panel.addView(sat,LinearLayout.LayoutParams(-1,dp(42)))
+        label("FROM DATE (YYYY-MM-DD)"); val from=field("2020-01-01","2020-01-01")
+        label("TO DATE (YYYY-MM-DD)"); val to=field("YYYY-MM-DD",java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date()))
+        label("MAX CLOUD COVER (%)"); val cloud=field("0–100","20",true)
+        label("AOI")
+        val aoi=Spinner(this)
+        aoi.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("Current map extent","Draw polygon on map"))
+        panel.addView(aoi,LinearLayout.LayoutParams(-1,dp(42)))
+        panel.addView(TextView(this).apply { text="Search uses the AOI to find intersecting scenes. Downloads are original full scene tiles."; textSize=10f; setTextColor(uiMuted); setPadding(0,dp(6),0,dp(4)) })
+        val d=AlertDialog.Builder(this).setTitle("Satellite Imagery Downloader").setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Cancel",null).setPositiveButton("Search scenes",null).create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val a=from.text.toString().trim(); val b=to.text.toString().trim(); val c=cloud.text.toString().toDoubleOrNull()
+                if(!Regex("\\d{4}-\\d{2}-\\d{2}").matches(a) || !Regex("\\d{4}-\\d{2}-\\d{2}").matches(b) || a>b) { message("Enter valid From/To dates in YYYY-MM-DD format."); return@setOnClickListener }
+                if(c==null || c !in 0.0..100.0) { message("Cloud cover must be 0–100%."); return@setOnClickListener }
+                if(aoi.selectedItemPosition==1 && pendingImageryPolygon==null) {
+                    d.dismiss(); sketch.clear(); mode="ImageryAOI"; renderSketchOverlay()
+                    status.text="Draw AOI polygon; tap Data > Download Imagery again to finish"
+                    return@setOnClickListener
+                }
+                val geom=try { if(aoi.selectedItemPosition==1) polygonGeoJson(pendingImageryPolygon!!) else currentMapExtentGeoJson() } catch(e:Exception) { message(e.message ?: "AOI error"); return@setOnClickListener }
+                d.dismiss(); searchSatelliteScenes(sat.selectedItemPosition,a,b,c,geom)
+            }
+        }
+        d.show()
+    }
+
+    private fun polygonGeoJson(points:List<LatLng>):org.json.JSONObject {
+        require(points.size>=3) { "A polygon needs at least three vertices." }
+        val ring=org.json.JSONArray()
+        points.forEach { ring.put(org.json.JSONArray().put(it.longitude).put(it.latitude)) }
+        val p=points.first(); val q=points.last()
+        if(p.latitude!=q.latitude || p.longitude!=q.longitude) ring.put(org.json.JSONArray().put(p.longitude).put(p.latitude))
+        return org.json.JSONObject().put("type","Polygon").put("coordinates",org.json.JSONArray().put(ring))
+    }
+
+    private fun currentMapExtentGeoJson():org.json.JSONObject {
+        val r=map?.projection?.visibleRegion ?: error("Map is not ready.")
+        val p=listOf(r.farLeft,r.nearLeft,r.nearRight,r.farRight).filterNotNull()
+        require(p.size==4) { "Could not read map extent corners." }
+        return polygonGeoJson(p)
+    }
+
+    private fun searchSatelliteScenes(si:Int, from:String, to:String, maxCloud:Double, geom:org.json.JSONObject) {
+        showToolProgress("Searching satellite catalogue…")
+        Thread {
+            try {
+                val collection=if(si==0) "sentinel-2-l2a" else "landsat-c2-l2"
+                val q=org.json.JSONObject().put("eo:cloud_cover",org.json.JSONObject().put("lte",maxCloud))
+                if(si==1) q.put("platform",org.json.JSONObject().put("eq","landsat-7"))
+                if(si==2) q.put("platform",org.json.JSONObject().put("eq","landsat-9"))
+                val body=org.json.JSONObject().put("collections",org.json.JSONArray().put(collection)).put("intersects",geom)
+                    .put("datetime",from+"T00:00:00Z/"+to+"T23:59:59Z").put("query",q).put("limit",40)
+                val c=URL("https://earth-search.aws.element84.com/v1/search").openConnection() as HttpURLConnection
+                c.requestMethod="POST"; c.connectTimeout=30000; c.readTimeout=60000; c.doOutput=true
+                c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Accept","application/geo+json")
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code=c.responseCode; val raw=(if(code in 200..299)c.inputStream else c.errorStream).bufferedReader().use { it.readText() }; c.disconnect()
+                if(code !in 200..299) error("STAC HTTP "+code+": "+raw.take(600))
+                val fs=org.json.JSONObject(raw).optJSONArray("features") ?: org.json.JSONArray()
+                val scenes=(0 until fs.length()).map { fs.getJSONObject(it) }
+                runOnUiThread {
+                    hideToolProgress()
+                    if(scenes.isEmpty()) { message("No scenes found. Widen the date range or increase cloud cover."); return@runOnUiThread }
+                    chooseSatelliteScene(scenes,si)
+                }
+            } catch(e:Exception) { runOnUiThread { hideToolProgress(); message("Satellite search failed:\n"+e.message) } }
+        }.start()
+    }
+
+    private fun chooseSatelliteScene(scenes:List<org.json.JSONObject>, si:Int) {
+        val labels=Array(scenes.size) { i ->
+            val p=scenes[i].optJSONObject("properties") ?: org.json.JSONObject()
+            scenes[i].optString("id")+" • "+p.optString("datetime").take(10)+" • "+p.optDouble("eo:cloud_cover",0.0)+"% cloud"
+        }
+        AlertDialog.Builder(this).setTitle("Found "+scenes.size+" scenes • choose one").setItems(labels) { _,which ->
+            chooseSatelliteBands(scenes[which],si)
+        }.setNegativeButton("Cancel",null).show()
+    }
+
+    private fun chooseSatelliteBands(scene:org.json.JSONObject, si:Int) {
+        val bands=if(si==0) listOf("coastal","blue","green","red","rededge1","rededge2","rededge3","nir","nir08","nir09","swir16","swir22","scl")
+            else listOf("coastal","blue","green","red","nir08","swir16","swir22","lwir11","qa_pixel","qa_radsat")
+        val checked=BooleanArray(bands.size) { bands[it] in listOf("red","green","blue","nir","swir16") }
+        AlertDialog.Builder(this).setTitle("Select bands").setMultiChoiceItems(bands.toTypedArray(),checked) { _,i,v -> checked[i]=v }
+            .setNegativeButton("Cancel",null).setPositiveButton("Download") { _,_ ->
+                val selected=bands.indices.filter { checked[it] }.map { bands[it] }
+                if(selected.isEmpty()) { message("Select at least one band."); return@setPositiveButton }
+                if(selected.size>6) { message("Select up to 6 bands per download."); return@setPositiveButton }
+                downloadSatelliteScene(scene,selected)
+            }.show()
+    }
+
+    private fun downloadSatelliteScene(scene:org.json.JSONObject, bands:List<String>) {
+        showToolProgress("Downloading satellite bands…")
+        Thread {
+            try {
+                val id=scene.optString("id","scene").replace(Regex("[^A-Za-z0-9_-]"),"_")
+                val props=scene.optJSONObject("properties") ?: org.json.JSONObject()
+                val date=props.optString("datetime","").take(10)
+                val assets=scene.optJSONObject("assets") ?: error("Scene assets are missing.")
+                val dir=File(getExternalFilesDir(null),"SatelliteImagery/"+id).apply { mkdirs() }
+                val files=mutableListOf<Pair<File,String>>()
+                bands.forEach { band ->
+                    val asset=assets.optJSONObject(band) ?: error("Band "+band+" is unavailable in this scene.")
+                    val href=asset.optString("href","")
+                    require(href.startsWith("https://")) { "No public HTTPS URL for band "+band }
+                    val out=File(dir,id+"_"+band+".tif")
+                    val c=URL(href).openConnection() as HttpURLConnection
+                    c.connectTimeout=30000; c.readTimeout=300000
+                    if(c.responseCode !in 200..299) error("HTTP "+c.responseCode+" while downloading "+band)
+                    c.inputStream.use { input -> out.outputStream().use { output ->
+                        val buf=ByteArray(128*1024); var total=0L
+                        while(true) { val n=input.read(buf); if(n<0) break; total+=n; if(total>2L*1024*1024*1024) error("Band exceeds 2 GB limit"); output.write(buf,0,n) }
+                    } }
+                    c.disconnect()
+                    val sig=ByteArray(4); val n=out.inputStream().use { it.read(sig) }
+                    val valid=n==4 && ((sig[0]==0x49.toByte() && sig[1]==0x49.toByte() && sig[2]==0x2a.toByte() && sig[3]==0.toByte()) || (sig[0]==0x4d.toByte() && sig[1]==0x4d.toByte() && sig[2]==0.toByte() && sig[3]==0x2a.toByte()))
+                    if(!valid || out.length()<1024) { out.delete(); error("Band "+band+" is not a valid TIFF."); }
+                    files.add(out to (date+" "+id+" "+band))
+                }
+                runOnUiThread {
+                    hideToolProgress()
+                    files.forEach { importRaster(it.first,it.second) }
+                    message("Downloaded "+files.size+" GeoTIFF band(s) to:\n"+dir.absolutePath+"\n\nAOI filters scene search; original full scene tiles are downloaded, not AOI-clipped.")
+                }
+            } catch(e:Exception) { runOnUiThread { hideToolProgress(); message("Satellite download failed:\n"+e.message) } }
+        }.start()
+    }
+
 
     private fun importSharedRasterIfPending() {
         val uri = pendingExternalRaster ?: return
