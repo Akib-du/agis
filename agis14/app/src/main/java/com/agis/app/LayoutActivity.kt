@@ -366,6 +366,48 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
         }
     }
 
+    private fun utmForward(lonDeg: Double, latDeg: Double, zone: Int): Pair<Double, Double> {
+        val a = 6378137.0; val ecc = 0.00669438; val k0 = 0.9996
+        val lat = Math.toRadians(latDeg); val lon = Math.toRadians(lonDeg)
+        val lon0 = Math.toRadians((zone - 1) * 6 - 180 + 3)
+        val ep2 = ecc / (1.0 - ecc)
+        val n = a / kotlin.math.sqrt(1.0 - ecc * kotlin.math.sin(lat).pow(2))
+        val t = kotlin.math.tan(lat).pow(2); val c = ep2 * kotlin.math.cos(lat).pow(2)
+        val aa = kotlin.math.cos(lat) * (lon - lon0)
+        val m = a * ((1 - ecc / 4 - 3 * ecc.pow(2) / 64 - 5 * ecc.pow(3) / 256) * lat
+            - (3 * ecc / 8 + 3 * ecc.pow(2) / 32 + 45 * ecc.pow(3) / 1024) * kotlin.math.sin(2 * lat)
+            + (15 * ecc.pow(2) / 256 + 45 * ecc.pow(3) / 1024) * kotlin.math.sin(4 * lat)
+            - (35 * ecc.pow(3) / 3072) * kotlin.math.sin(6 * lat))
+        val e = 500000 + k0 * n * (aa + (1 - t + c) * aa.pow(3) / 6 + (5 - 18*t + t*t + 72*c - 58*ep2) * aa.pow(5) / 120)
+        var north = k0 * (m + n * kotlin.math.tan(lat) * (aa*aa/2 + (5-t+9*c+4*c*c)*aa.pow(4)/24 + (61-58*t+t*t+600*c-330*ep2)*aa.pow(6)/720))
+        if (latDeg < 0) north += 10000000.0
+        return e to north
+    }
+
+    private fun utmInverse(easting: Double, northingInput: Double, zone: Int, northHemisphere: Boolean): Pair<Double, Double> {
+        val a = 6378137.0; val ecc = 0.00669438; val k0 = 0.9996
+        val ep2 = ecc / (1.0 - ecc)
+        val x = easting - 500000.0
+        var y = northingInput
+        if (!northHemisphere) y -= 10000000.0
+        val m = y / k0
+        val mu = m / (a * (1 - ecc/4 - 3*ecc*ecc/64 - 5*ecc*ecc*ecc/256))
+        val e1 = (1 - kotlin.math.sqrt(1-ecc)) / (1 + kotlin.math.sqrt(1-ecc))
+        val j1 = 3*e1/2 - 27*e1.pow(3)/32
+        val j2 = 21*e1*e1/16 - 55*e1.pow(4)/32
+        val j3 = 151*e1.pow(3)/96
+        val j4 = 1097*e1.pow(4)/512
+        val fp = mu + j1*kotlin.math.sin(2*mu) + j2*kotlin.math.sin(4*mu) + j3*kotlin.math.sin(6*mu) + j4*kotlin.math.sin(8*mu)
+        val c1 = ep2 * kotlin.math.cos(fp).pow(2); val t1 = kotlin.math.tan(fp).pow(2)
+        val n1 = a / kotlin.math.sqrt(1 - ecc*kotlin.math.sin(fp).pow(2))
+        val r1 = a*(1-ecc) / (1-ecc*kotlin.math.sin(fp).pow(2)).pow(1.5)
+        val d = x/(n1*k0)
+        val lat = fp - (n1*kotlin.math.tan(fp)/r1) * (d*d/2 - (5+3*t1+10*c1-4*c1*c1-9*ep2)*d.pow(4)/24 + (61+90*t1+298*c1+45*t1*t1-252*ep2-3*c1*c1)*d.pow(6)/720)
+        val lon0 = Math.toRadians((zone - 1)*6 - 180 + 3)
+        val lon = lon0 + (d - (1+2*t1+c1)*d.pow(3)/6 + (5-2*c1+28*t1-3*c1*c1+8*ep2+24*t1*t1)*d.pow(5)/120)/kotlin.math.cos(fp)
+        return Math.toDegrees(lon) to Math.toDegrees(lat)
+    }
+
     private fun drawMapContent(c: Canvas, frame: LayoutItem) {
         val rasterLayers = LayoutSession.rasters.filter { it.visible }
         val vectorLayers = LayoutSession.vectors.filter { it.visible }
