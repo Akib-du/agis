@@ -72,6 +72,18 @@ object PythonEngine {
     }
 
 
+    fun rasterHistogram(context: Context, input: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime").callAttr("raster_histogram_json", input).toString()
+    }
+
+    fun rasterReclassify(context: Context, input: String, output: String, method: String,
+                         classCount: Int, breaks: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_reclassify", input, output, method, classCount, breaks).toString()
+    }
+
     fun rasterClip(context: Context, input: String, output: String, bounds: List<Double>): String {
         start(context)
         return Python.getInstance().getModule("agis_runtime")
@@ -94,5 +106,36 @@ object PythonEngine {
         start(context)
         return Python.getInstance().getModule("agis_runtime")
             .callAttr("export_vector_geojson", geojson, name, outputDir, format).toString()
+    }
+
+    fun rasterClipByLayer(context: Context, input: String, output: String,
+                          geoJson: String, mode: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_clip_by_geojson", input, output, geoJson, mode).toString()
+    }
+
+    fun rasterCalculatorMulti(context: Context, inputsJson: String, expression: String,
+                              output: String, resampling: String = "bilinear"): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_calculator_multi", inputsJson, expression, output, resampling).toString()
+    }
+
+    fun setPythonLayers(context: Context, layersJson: String) {
+        start(context)
+        Python.getInstance().getModule("agis_runtime")
+            .callAttr("set_layer_registry", layersJson)
+    }
+
+    data class PythonRunResult(val output: String, val plotPath: String?)
+
+    fun executePython(context: Context, code: String): PythonRunResult {
+        start(context)
+        val module = Python.getInstance().getModule("agis_runtime")
+        val output = module.callAttr("execute_python", code).toString()
+        val plot = module.callAttr("consume_last_plot_path").toString()
+            .takeUnless { it.isBlank() || it == "None" }
+        return PythonRunResult(output, plot)
     }
 }

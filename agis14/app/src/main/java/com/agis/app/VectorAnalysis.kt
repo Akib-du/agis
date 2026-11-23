@@ -25,6 +25,33 @@ object VectorAnalysis {
         return GisLayer(name="${a.name}_${b.name}_Merge",geometryType=if(a.geometryType==b.geometryType)a.geometryType else "Geometry",
             features=(a.features+b.features).map{GisFeature(geometry=it.geometry.copy(),attributes=LinkedHashMap(it.attributes))}.toMutableList())
     }
+    fun dissolve(l:GisLayer, field:String?=null):GisLayer {
+        require(l.features.isNotEmpty()) { "Input layer has no features" }
+        val groups = if (field.isNullOrBlank()) mapOf("All features" to l.features)
+            else l.features.groupBy { it.attributes[field] ?: "" }
+        val out = groups.map { (key, features) ->
+            val geometry = UnaryUnionOp.union(features.map { it.geometry })
+            val attrs = linkedMapOf<String,String>()
+            if (!field.isNullOrBlank()) attrs[field] = key
+            GisFeature(geometry=geometry, attributes=attrs)
+        }.toMutableList()
+        return GisLayer(name="${l.name}_Dissolve",geometryType=out.firstOrNull()?.geometry?.geometryType ?: l.geometryType,crs=l.crs,features=out)
+    }
+    fun intersect(a:GisLayer,b:GisLayer):GisLayer {
+        require(a.crs==b.crs) { "Input layers must use the same CRS" }
+        require(a.features.isNotEmpty() && b.features.isNotEmpty()) { "Both layers must contain features" }
+        val out = mutableListOf<GisFeature>()
+        for (left in a.features) for (right in b.features) {
+            val geometry = left.geometry.intersection(right.geometry)
+            if (!geometry.isEmpty) {
+                val attrs = LinkedHashMap<String,String>()
+                left.attributes.forEach { (k,v) -> attrs[if (k in right.attributes) "input_$k" else k] = v }
+                right.attributes.forEach { (k,v) -> attrs[if (k in left.attributes) "overlay_$k" else k] = v }
+                out.add(GisFeature(geometry=geometry,attributes=attrs))
+            }
+        }
+        return GisLayer(name="${a.name}_Intersect",geometryType=out.firstOrNull()?.geometry?.geometryType ?: "Geometry",crs=a.crs,features=out)
+    }
     fun reproject(l:GisLayer,target:String):GisLayer {
         require((l.crs=="EPSG:4326"&&target=="EPSG:3857")||(l.crs=="EPSG:3857"&&target=="EPSG:4326")){"Supported: EPSG:4326 ↔ EPSG:3857"}
         val forward=target=="EPSG:3857"

@@ -1,0 +1,167 @@
+name: Build Matplotlib Android ARM64 wheel
+
+on:
+  push:
+    branches: [feat/arcgis-pro-ribbon-workspace]
+    paths:
+      - ".github/workflows/build-matplotlib-wheel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agis-matplotlib-wheel
+  cancel-in-progress: false
+
+jobs:
+  build-wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370"
+
+      - name: Create isolated wheel build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/mpl-venv"
+          echo "$RUNNER_TEMP/mpl-venv/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/mpl-wheelhouse"
+          printf 'numpy==2.3.2\n' > "$RUNNER_TEMP/numpy-constraints.txt"
+          echo "PIP_CONSTRAINT=$RUNNER_TEMP/numpy-constraints.txt" >> "$GITHUB_ENV"
+          echo "PIP_EXTRA_INDEX_URL=https://chaquo.com/pypi-upstream/" >> "$GITHUB_ENV"
+          echo "PIP_PREFER_BINARY=1" >> "$GITHUB_ENV"
+          echo "ANDROID_API_LEVEL=24" >> "$GITHUB_ENV"
+          echo "CIBW_TEST_SKIP=*" >> "$GITHUB_ENV"
+          echo "CIBW_ENVIRONMENT_ANDROID=PIP_CONSTRAINT=$RUNNER_TEMP/numpy-constraints.txt PIP_EXTRA_INDEX_URL=https://chaquo.com/pypi-upstream/ PIP_PREFER_BINARY=1 PIP_ONLY_BINARY=:all:" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install --upgrade pip "cibuildwheel==4.3.5"
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m pip install "numpy==2.3.2"
+
+      - name: Patch cibuildwheel Android Python linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mpl-venv/bin/python" - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          import cibuildwheel.platforms.android as android
+
+          installed = version("cibuildwheel")
+          if installed != "4.3.5":
+              raise SystemExit(f"Unexpected cibuildwheel version: {installed}")
+
+          path = Path(android.__file__)
+          source = path.read_text()
+          nl = chr(10)
+          anchor = '    android_env["PKG_CONFIG_RELOCATE_PATHS"] = "1"' + nl
+          if source.count(anchor) != 1:
+              raise SystemExit("Could not locate cibuildwheel Android environment hook")
+
+          addition = nl.join([
+              "    # Android extension modules must explicitly link against libpython.",
+              "    python_lib = f\"libpython{config.version}.so\"",
+              "    python_lib_path = python_dir / \"prefix\" / \"lib\" / python_lib",
+              "    if not python_lib_path.is_file():",
+              "        raise RuntimeError(f\"Missing target Python library: {python_lib_path}\")",
+              "    if \"LDFLAGS\" not in android_env:",
+              "        raise RuntimeError(\"Android environment did not define LDFLAGS\")",
+              "    android_env[\"LDFLAGS\"] += f\" -lpython{config.version}\"",
+          ]) + nl
+          source = source.replace(anchor, anchor + addition, 1)
+          path.write_text(source)
+          print(f"Patched {path}")
+          print("Verified cibuildwheel will add -lpython<target-version> after Android flags")
+          PY
+
+      - name: Fetch Matplotlib 3.11.1 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --depth 1 --branch v3.11.1 https://github.com/matplotlib/matplotlib.git "$RUNNER_TEMP/matplotlib"
+
+      - name: Adjust NumPy build constraint and build Android wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/matplotlib/pyproject.toml" <<'PY'
+          from pathlib import Path
+          import re, sys
+          path = Path(sys.argv[1])
+          original = path.read_text()
+          updated = re.sub(r"(numpy[^\"']*)<2\.3", r"\1<2.4", original)
+          if updated == original and "<2.3" in original:
+              raise SystemExit("Could not safely adjust Matplotlib's NumPy upper bound")
+          path.write_text(updated)
+          PY
+          cd "$RUNNER_TEMP/matplotlib"
+          "$RUNNER_TEMP/mpl-venv/bin/python" -m cibuildwheel --only cp313-android_arm64_v8a
+          shopt -s nullglob
+          wheels=(wheelhouse/matplotlib-*-cp313-cp313-android_24_arm64_v8a.whl)
+          test "${#wheels[@]}" -eq 1
+          cp "${wheels[0]}" "$RUNNER_TEMP/mpl-wheelhouse/"
+
+      - name: Verify wheel metadata, NumPy compatibility and ELF linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/mpl-wheelhouse" <<'PY'
+          import hashlib, pathlib, subprocess, sys, tempfile, zipfile
+          root = pathlib.Path(sys.argv[1])
+          wheels = list(root.glob("matplotlib-*.whl"))
+          assert len(wheels) == 1, wheels
+          wheel = wheels[0]
+          with zipfile.ZipFile(wheel) as z:
+              names = z.namelist()
+              metadata_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
+              metadata = z.read(metadata_name).decode()
+              assert "Name: matplotlib" in metadata
+              assert "Version: 3.11.1" in metadata
+              assert "Requires-Python: >=3.11" in metadata
+              assert "Requires-Dist: numpy>=1.25" in metadata
+              newline = chr(10)
+              print(newline.join(line for line in metadata.splitlines() if line.startswith(("Name:", "Version:", "Requires-Python:", "Requires-Dist: numpy"))))
+              extensions = [n for n in names if n.startswith("matplotlib/") and n.endswith(".so")]
+              assert len(extensions) == 8, f"Expected 8 Matplotlib extensions, found {len(extensions)}"
+              assert "matplotlib.libs/libc++_shared-d523468d.so" in names
+
+          readelf = "readelf"
+          with tempfile.TemporaryDirectory(prefix="mpl-wheel-check-") as tmp:
+              with zipfile.ZipFile(wheel) as z:
+                  z.extractall(tmp)
+              checked = 0
+              for relative in extensions:
+                  binary = pathlib.Path(tmp) / relative
+                  dynamic = subprocess.check_output([readelf, "-d", str(binary)], text=True)
+                  assert "libpython3.13.so" in dynamic, f"{relative} is not linked to libpython3.13.so"
+                  program_headers = subprocess.check_output([readelf, "-l", str(binary)], text=True)
+                  lines = program_headers.splitlines()
+                  alignments = []
+                  for index, line in enumerate(lines[:-1]):
+                      if line.strip().startswith("LOAD "):
+                          alignments.append(int(lines[index + 1].split()[-1], 16))
+                  assert alignments, f"No LOAD segments found in {relative}"
+                  assert min(alignments) >= 16384, f"16 KB ELF alignment missing: {relative}: {alignments}"
+                  checked += 1
+          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          (root / "SHA256SUMS").write_text(f"{digest}  {wheel.name}" + chr(10))
+          print(f"Verified {checked} AArch64 extension modules: libpython linkage and 16 KB ELF alignment")
+          print(f"Wheel SHA256: {digest}")
+          print(f"Wheel ready: {wheel} ({wheel.stat().st_size:,} bytes)")
+          PY
+
+      - name: Upload Matplotlib Android ARM64 wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: matplotlib-3.11.1-numpy-2.3.2-cp313-android24-arm64
+          path: ${{ runner.temp }}/mpl-wheelhouse/*
+          if-no-files-found: error
+          retention-days: 90

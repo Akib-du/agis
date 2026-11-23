@@ -9,7 +9,21 @@ data class GisFeature(val id:String=UUID.randomUUID().toString(), var geometry:G
                       val attributes:LinkedHashMap<String,String> = linkedMapOf())
 data class GisLayer(val id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
                     val features:MutableList<GisFeature> = mutableListOf(), var visible:Boolean=true,
-                    var crs:String="EPSG:4326")
+                    var crs:String="EPSG:4326", val symbology:GisVectorStyle=GisVectorStyle())
+
+data class GisVectorStyle(
+    var renderer:Int=0, var attributeField:String="", var colorRamp:Int=0, var classCount:Int=5,
+    var classificationMethod:String="Equal Interval", var manualBreaks:String="",
+    var fillColor:String="#70A7D8", var lineColor:String="#1769AA", var pointColor:String="#D65B48",
+    var outlineColor:String="#233746", var opacity:Float=0.32f, var lineWidth:Float=2.5f, var pointSize:Float=5f,
+    var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),
+    var labelsEnabled: Boolean = false,
+    var labelField: String = "",
+    var labelSize: Float = 12f,
+    var labelColor: String = "#202020",
+    var labelHaloColor: String = "#FFFFFF",
+    var labelHaloWidth: Float = 1.5f
+)
 
 object GeoJson {
     private val gf=GeometryFactory()
@@ -72,11 +86,19 @@ object GeoJson {
 data class GisRasterLayer(
     val id: String = UUID.randomUUID().toString(),
     var name: String,
-    val pngPath: String,
+    var pngPath: String,
     val topLeftLon: Double, val topLeftLat: Double,
     val topRightLon: Double, val topRightLat: Double,
     val bottomRightLon: Double, val bottomRightLat: Double,
     val bottomLeftLon: Double, val bottomLeftLat: Double,
     var visible: Boolean = true,
-    val sourcePath: String = ""
+    val sourcePath: String = "",
+    var renderer: Int = 0,
+    var band: Int = 1,
+    var colorRamp: Int = 0,
+    var classCount: Int = 5,
+    var reverseRamp: Boolean = false,
+    var rasterMin: Double = Double.NaN,
+    var rasterMax: Double = Double.NaN,
+    var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
 )

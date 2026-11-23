@@ -118,35 +118,229 @@ def rasterio_metadata(path):
 
 # ---- aGIS processing toolbox -------------------------------------------------
 def raster_calculator(input_path, expression, output_path):
-    """Evaluate a restricted NumPy expression on band 1 and write a GeoTIFF."""
-    import ast
-    import rasterio
-    from rasterio.windows import Window
+    """Backward-compatible single-input wrapper for the multi-raster calculator."""
+    import json
+    return raster_calculator_multi(json.dumps({"A": input_path}), expression, output_path)
 
-    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult,
-               ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.Constant,
-               ast.Name, ast.Load, ast.Compare, ast.Gt, ast.GtE, ast.Lt, ast.LtE,
-               ast.Eq, ast.NotEq, ast.BitAnd, ast.BitOr)
+
+def raster_calculator_multi(inputs_json, expression, output_path, resampling="bilinear"):
+    """Evaluate map algebra after warping every input onto raster A's exact grid."""
+    import ast
+    import json
+    from contextlib import ExitStack
+    import rasterio
+    from rasterio.vrt import WarpedVRT
+    from rasterio.enums import Resampling
+
+    raw_inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
+    if not raw_inputs:
+        raise ValueError("Select at least one input raster (A, B, C...).")
+    allowed_bands = set("ABCDEFGH")
+    if any(key not in allowed_bands for key in raw_inputs):
+        raise ValueError("Raster variables must be named A through H.")
+    if "A" not in raw_inputs:
+        raise ValueError("Input raster A is required.")
+    inputs = {}
+    for key, value in raw_inputs.items():
+        if isinstance(value, str):
+            inputs[key] = {"path": value, "band": 1}
+        else:
+            inputs[key] = {"path": value["path"], "band": int(value.get("band", 1))}
+
+    functions = {
+        "sqrt": np.sqrt, "log": np.log, "log10": np.log10, "exp": np.exp,
+        "abs": np.abs, "sin": np.sin, "cos": np.cos, "tan": np.tan,
+        "arcsin": np.arcsin, "arccos": np.arccos, "arctan": np.arctan,
+        "power": np.power, "minimum": np.minimum, "maximum": np.maximum,
+        "where": np.where, "Con": np.where, "clip": np.clip,
+        "IsNull": np.isnan, "isnull": np.isnan,
+        "floor": np.floor, "ceil": np.ceil, "round": np.round,
+        "sign": np.sign, "sinh": np.sinh, "cosh": np.cosh,
+    }
+    operators = (
+        ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult,
+        ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.Not, ast.Invert,
+        ast.BitAnd, ast.BitOr, ast.And, ast.Or, ast.Compare, ast.Gt, ast.GtE,
+        ast.Lt, ast.LtE, ast.Eq, ast.NotEq, ast.Call, ast.Name, ast.Load,
+        ast.Constant, ast.IfExp,
+    )
     tree = ast.parse(expression.replace("^", "**"), mode="eval")
     for node in ast.walk(tree):
-        if not isinstance(node, allowed) or (isinstance(node, ast.Name) and node.id != "A"):
-            raise ValueError("Use only band A, numbers, + - * / ** and comparison operators")
-    code = compile(tree, "<raster-expression>", "eval")
-    with rasterio.open(input_path) as src:
-        profile = src.profile.copy()
-        profile.update(driver="GTiff", count=1, dtype="float32", compress="deflate")
+        if not isinstance(node, operators):
+            raise ValueError("Unsupported syntax. Use raster variables, arithmetic, comparisons and listed functions.")
+        if isinstance(node, ast.Name) and node.id not in set(inputs) | set(functions):
+            raise ValueError("Unknown raster/function name: " + node.id)
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in functions:
+                raise ValueError("Only listed raster calculator functions are allowed.")
+            if node.keywords:
+                raise ValueError("Use positional function arguments only.")
+    code = compile(tree, "<aGIS-raster-calculator>", "eval")
+    resampling_name = str(resampling).lower()
+    if resampling_name not in ("nearest", "bilinear", "cubic"):
+        raise ValueError("Resampling must be nearest, bilinear, or cubic.")
+    resampling_method = getattr(Resampling, resampling_name)
+
+    with ExitStack() as stack:
+        sources = {key: stack.enter_context(rasterio.open(item["path"])) for key, item in inputs.items()}
+        ref = sources["A"]
+        if ref.crs is None:
+            raise ValueError("Reference raster A has no CRS. Define its CRS before automatic alignment.")
+        aligned = {}
+        for key, ds in sources.items():
+            band_number = inputs[key]["band"]
+            if band_number < 1 or band_number > ds.count:
+                raise ValueError("Input " + key + " requests band " + str(band_number) +
+                                 " but the raster has " + str(ds.count) + " band(s).")
+            same_grid = (ds.width == ref.width and ds.height == ref.height and
+                         ds.transform == ref.transform and ds.crs == ref.crs)
+            if same_grid:
+                aligned[key] = ds
+            else:
+                if ds.crs is None:
+                    raise ValueError("Raster " + key + " has no CRS; automatic alignment requires a defined CRS.")
+                aligned[key] = stack.enter_context(WarpedVRT(
+                    ds, crs=ref.crs, transform=ref.transform,
+                    width=ref.width, height=ref.height,
+                    resampling=resampling_method, dtype="float32", nodata=np.nan
+                ))
+        profile = ref.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="float32", nodata=float("nan"),
+                       compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
-            for _, window in src.block_windows(1):
-                a = src.read(1, window=window).astype("float32")
-                result = eval(code, {"__builtins__": {}}, {"A": a, "np": np})
+            for _, window in ref.block_windows(1):
+                arrays = {
+                    key: aligned[key].read(inputs[key]["band"], window=window, masked=True)
+                        .astype("float32").filled(np.nan)
+                    for key in inputs
+                }
+                namespace = dict(arrays)
+                namespace.update(functions)
+                with np.errstate(all="ignore"):
+                    result = eval(code, {"__builtins__": {}}, namespace)
                 result = np.asarray(result, dtype="float32")
                 if result.ndim == 0:
-                    result = np.full(a.shape, result, dtype="float32")
-                if result.shape != a.shape:
-                    raise ValueError("Expression output shape does not match input raster")
+                    result = np.full((int(window.height), int(window.width)), result, dtype="float32")
+                if result.shape != (int(window.height), int(window.width)):
+                    raise ValueError("Expression output shape does not match the input raster grid.")
                 dst.write(result, 1, window=window)
     return output_path
 
+
+# ---- Interactive Python window ----------------------------------------------
+import json as _json
+import os as _os
+import tempfile as _tempfile
+import time as _time
+
+
+class _AgisLayer:
+    """A layer from the aGIS Contents panel, accessible from Python."""
+    def __init__(self, info):
+        self.id = info.get("id", "")
+        self.name = info.get("name", "")
+        self.type = info.get("type", "")
+        self.path = info.get("path", "")
+        self.crs = info.get("crs", "")
+        self.geometry_type = info.get("geometry_type", "")
+
+    def __fspath__(self):
+        return self.path
+
+    def __str__(self):
+        return self.path
+
+    def __repr__(self):
+        return f"<aGIS {self.type} layer: {self.name!r}>"
+
+
+class _AgisApi:
+    def __init__(self):
+        self._layers = []
+
+    def set_layers(self, payload):
+        self._layers = [_AgisLayer(item) for item in _json.loads(payload or "[]")]
+
+    @property
+    def layers(self):
+        return list(self._layers)
+
+    def list_layers(self):
+        return [{"id": x.id, "name": x.name, "type": x.type, "path": x.path,
+                 "crs": x.crs, "geometry_type": x.geometry_type} for x in self._layers]
+
+    def get_layer(self, name, layer_id=None):
+        matches = [x for x in self._layers if x.name == name]
+        if layer_id:
+            matches = [x for x in matches if x.id == layer_id]
+        if not matches:
+            raise KeyError(f"No Contents layer named {name!r} is currently available")
+        return matches[0]
+
+
+agis = _AgisApi()
+_python_console_namespace = {"__name__": "__agis_console__", "np": np, "agis": agis}
+_last_plot_path = None
+
+
+def set_layer_registry(payload):
+    """Refresh Python's layer objects from the live Contents panel."""
+    agis.set_layers(payload)
+
+
+def consume_last_plot_path():
+    """Return and clear the PNG produced by the most recent plt.show()."""
+    global _last_plot_path
+    result = _last_plot_path
+    _last_plot_path = None
+    return result or ""
+
+
+def execute_python(code):
+    """Execute code in a persistent namespace and capture an optional Matplotlib plot."""
+    import contextlib
+    import io
+    import traceback
+    global _last_plot_path
+    _last_plot_path = None
+    namespace = _python_console_namespace
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            # Matplotlib is optional for ordinary Python/GIS operations. Its Android
+            # binary wheel must match the bundled NumPy ABI; plotting setup failure
+            # should not prevent non-plotting Python code from running.
+            try:
+                import matplotlib
+                matplotlib.use("Agg", force=True)
+                import matplotlib.pyplot as plt
+
+                def _agis_show(*args, **kwargs):
+                    global _last_plot_path
+                    figure = plt.gcf()
+                    if figure and figure.axes:
+                        path = _os.path.join(_tempfile.gettempdir(),
+                                             f"agis_plot_{int(_time.time() * 1000)}.png")
+                        figure.savefig(path, dpi=150, bbox_inches="tight")
+                        _last_plot_path = path
+                        plt.close(figure)
+
+                plt.show = _agis_show
+                namespace.setdefault("plt", plt)
+            except Exception as plot_error:
+                namespace.pop("plt", None)
+                output.write("Matplotlib unavailable: " + str(plot_error) + "\\n")
+
+            # Make the public ArcPy-inspired API importable and available as agis/ag.
+            import agis as _agis_module
+            namespace["agis"] = _agis_module
+            namespace.setdefault("ag", _agis_module)
+            exec(compile(str(code), "<aGIS-Python-Window>", "exec"), namespace, namespace)
+        text = output.getvalue()
+        return text if text.strip() else "Code executed successfully."
+    except Exception:
+        text = output.getvalue()
+        return text + traceback.format_exc()
 
 def raster_reproject(input_path, output_path, target_crs):
     import rasterio
@@ -187,16 +381,32 @@ def raster_resample(input_path, output_path, scale):
 
 
 def raster_statistics(input_path):
+    """Calculate reliable per-band statistics, excluding NoData and non-finite cells."""
     import rasterio
+    result = []
     with rasterio.open(input_path) as src:
-        result = []
         for i in range(1, src.count + 1):
-            a = src.read(i, masked=True)
-            result.append({"band": i, "min": float(a.min()), "max": float(a.max()),
-                           "mean": float(a.mean()), "std": float(a.std()),
-                           "width": src.width, "height": src.height,
-                           "crs": str(src.crs), "nodata": src.nodata})
-        return result
+            band = src.read(i, masked=True)
+            values = np.asarray(band.compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                stats = {
+                    "band": i, "min": float(values.min()), "max": float(values.max()),
+                    "mean": float(values.mean()), "std": float(values.std()),
+                    "valid_pixels": int(values.size),
+                }
+            else:
+                stats = {
+                    "band": i, "min": None, "max": None, "mean": None,
+                    "std": None, "valid_pixels": 0,
+                }
+            stats.update({
+                "width": int(src.width), "height": int(src.height),
+                "crs": str(src.crs) if src.crs else None,
+                "nodata": src.nodata,
+            })
+            result.append(stats)
+    return result
 
 
 def raster_convert(input_path, output_path, driver):
@@ -349,4 +559,165 @@ def vector_to_raster(geojson_text, output_path, pixel_size):
         os.remove(temp)
     except OSError:
         pass
+    return output_path
+
+
+def raster_clip_by_geojson(input_path, output_path, geojson_text, mode="mask",
+                           all_touched=False):
+    """Clip raster using a loaded GeoJSON vector layer (EPSG:4326)."""
+    import json
+    import rasterio
+    from rasterio.mask import mask
+    from rasterio.warp import transform_geom
+
+    try:
+        document = json.loads(geojson_text)
+    except Exception as exc:
+        raise ValueError("Invalid vector layer GeoJSON: " + str(exc))
+    if document.get("type") == "FeatureCollection":
+        features = document.get("features", [])
+    elif document.get("type") == "Feature":
+        features = [document]
+    else:
+        raise ValueError("Vector layer must be a GeoJSON Feature or FeatureCollection")
+    geometries = [f.get("geometry") for f in features if f.get("geometry")]
+    if not geometries:
+        raise ValueError("Selected vector layer contains no usable geometries")
+
+    with rasterio.open(input_path) as src:
+        if src.crs is None:
+            raise ValueError("Input raster has no CRS; cannot align the vector clip layer")
+        projected = [
+            transform_geom("EPSG:4326", src.crs, geometry, precision=-1)
+            for geometry in geometries
+        ]
+        if mode == "extent":
+            # Compute the union bounding rectangle directly from GeoJSON coordinates.
+            xs, ys = [], []
+            def collect(value):
+                if isinstance(value, (list, tuple)):
+                    if len(value) >= 2 and isinstance(value[0], (int, float)) and isinstance(value[1], (int, float)):
+                        xs.append(float(value[0])); ys.append(float(value[1]))
+                    else:
+                        for child in value:
+                            collect(child)
+            for geometry in projected:
+                collect(geometry.get("coordinates", []))
+            if not xs or not ys:
+                raise ValueError("Could not calculate the vector layer extent")
+            min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+            clip_shapes = [{
+                "type": "Polygon",
+                "coordinates": [[
+                    [min_x, min_y], [max_x, min_y], [max_x, max_y],
+                    [min_x, max_y], [min_x, min_y]
+                ]]
+            }]
+        elif mode == "mask":
+            clip_shapes = projected
+        else:
+            raise ValueError("Clip mode must be 'extent' or 'mask'")
+
+        nodata = src.nodata if src.nodata is not None else 0
+        try:
+            data, transform = mask(
+                src, clip_shapes, crop=True, all_touched=bool(all_touched),
+                nodata=nodata, filled=True
+            )
+        except ValueError as exc:
+            raise ValueError("Selected vector layer does not overlap the raster: " + str(exc))
+        profile = src.profile.copy()
+        profile.update(driver="GTiff", height=data.shape[1], width=data.shape[2],
+                       transform=transform, nodata=nodata, compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            dst.write(data)
+    return output_path
+
+
+# ---- Raster histogram and reclassification ----------------------------------
+def raster_histogram_json(input_path):
+    """Return a compact 20-bin histogram, excluding NoData and non-finite pixels."""
+    import json
+    import rasterio
+    with rasterio.open(input_path) as src:
+        minimum, maximum, total = float("inf"), float("-inf"), 0
+        for _, window in src.block_windows(1):
+            values = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                minimum, maximum = min(minimum, float(values.min())), max(maximum, float(values.max()))
+                total += int(values.size)
+        if total == 0:
+            raise ValueError("The selected raster contains no valid numeric pixels.")
+        edges = np.linspace(minimum - 0.5, maximum + 0.5, 21) if maximum <= minimum else np.linspace(minimum, maximum, 21)
+        counts = np.zeros(20, dtype=np.int64)
+        for _, window in src.block_windows(1):
+            values = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if values.size:
+                counts += np.histogram(values, bins=edges)[0]
+        bins = [{"from": float(edges[i]), "to": float(edges[i + 1]), "count": int(counts[i])} for i in range(len(counts))]
+        return json.dumps({"min": minimum, "max": maximum, "valid_pixels": total, "bins": bins})
+
+
+def raster_reclassify(input_path, output_path, method="equal", class_count=5, breaks_text=""):
+    """Reclassify a single-band raster to integer classes, preserving grid and NoData."""
+    import rasterio
+    mode = str(method).lower()
+    if mode not in ("equal", "quantile", "manual"):
+        raise ValueError("Choose equal, quantile, or manual classification.")
+    with rasterio.open(input_path) as src:
+        minimum, maximum = float("inf"), float("-inf")
+        for _, window in src.block_windows(1):
+            arr = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+            arr = arr[np.isfinite(arr)]
+            if arr.size:
+                minimum, maximum = min(minimum, float(arr.min())), max(maximum, float(arr.max()))
+        if not np.isfinite(minimum) or not np.isfinite(maximum):
+            raise ValueError("The selected raster contains no valid numeric pixels.")
+        if mode == "manual":
+            try:
+                class_breaks = sorted(float(x.strip()) for x in str(breaks_text).split(",") if x.strip())
+            except Exception:
+                raise ValueError("Manual breaks must be comma-separated numeric values.")
+            if not class_breaks or len(class_breaks) > 254:
+                raise ValueError("Enter 1–254 manual break values.")
+            if any(not np.isfinite(x) for x in class_breaks) or len(set(class_breaks)) != len(class_breaks):
+                raise ValueError("Break values must be finite and unique.")
+            if any(x <= minimum or x >= maximum for x in class_breaks):
+                raise ValueError("Every break must be greater than raster minimum and less than raster maximum.")
+        else:
+            count = int(class_count)
+            if count < 2 or count > 255:
+                raise ValueError("Class count must be between 2 and 255.")
+            if maximum <= minimum:
+                raise ValueError("A constant raster cannot be divided into multiple classes.")
+            if mode == "equal":
+                class_breaks = np.linspace(minimum, maximum, count + 1)[1:-1].tolist()
+            else:
+                edges = np.linspace(minimum, maximum, 4097)
+                histogram = np.zeros(4096, dtype=np.int64)
+                for _, window in src.block_windows(1):
+                    arr = np.asarray(src.read(1, window=window, masked=True).compressed(), dtype=np.float64)
+                    arr = arr[np.isfinite(arr)]
+                    if arr.size:
+                        histogram += np.histogram(arr, bins=edges)[0]
+                cumulative = np.cumsum(histogram)
+                total = int(cumulative[-1])
+                class_breaks = sorted(set(float(edges[min(int(np.searchsorted(cumulative, total*q/count)), len(edges)-1)])
+                                           for q in range(1, count)))
+                if not class_breaks:
+                    raise ValueError("Not enough distinct raster values for quantile classes.")
+        profile = src.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="uint16", nodata=0, compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            for _, window in src.block_windows(1):
+                masked = src.read(1, window=window, masked=True)
+                valid = ~np.ma.getmaskarray(masked)
+                values = np.asarray(masked.data, dtype=np.float64)
+                valid &= np.isfinite(values)
+                result = np.zeros(values.shape, dtype=np.uint16)
+                if np.any(valid):
+                    result[valid] = np.digitize(values[valid], class_breaks, right=True).astype(np.uint16) + 1
+                dst.write(result, 1, window=window)
     return output_path

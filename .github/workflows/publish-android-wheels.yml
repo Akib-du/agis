@@ -1,0 +1,100 @@
+name: Publish Android ARM64 Python wheels
+
+on:
+  push:
+    branches: [feat/arcgis-pro-ribbon-workspace]
+    paths:
+      - ".github/workflows/publish-android-wheels.yml"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: agis-android-wheels-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Prepare wheel directory
+        shell: bash
+        run: mkdir -p wheelhouse
+
+      - name: Download verified NumPy, GDAL and Rasterio wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/Akib-du/GDAL/releases/download"
+          curl -fL "$base/android-rasterio-1.4.3-cp313/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/numpy-2.3.2-1-cp313-cp313-android_24_arm64_v8a.whl
+          curl -fL "$base/android-gdal-python-3.12.4-cp313/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/gdal-3.12.4-cp313-cp313-android_24_arm64_v8a.whl
+          curl -fL "$base/android-rasterio-1.4.3-cp313/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl" -o wheelhouse/rasterio-1.4.3-cp313-android_24_arm64_v8a.whl
+
+      - name: Download Matplotlib wheel from its successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 45194332952 --repo "$GITHUB_REPOSITORY" --name matplotlib-3.11.1-numpy-2.3.2-cp313-android24-arm64 --dir wheelhouse
+          test "$(find wheelhouse -maxdepth 1 -name 'matplotlib-3.11.1-*.whl' | wc -l)" -eq 1
+
+      - name: Download Chaquopy Pandas Android wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip download --no-deps --only-binary=:all: \
+            --platform android_24_arm64_v8a --python-version 3.13 \
+            --implementation cp --abi cp313 \
+            --extra-index-url https://chaquo.com/pypi-upstream/ \
+            --dest wheelhouse 'pandas==2.3.2+2.g9f78ceb16d'
+
+      - name: Verify complete wheel set
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          root = Path("wheelhouse")
+          patterns = {
+              "NumPy": "numpy-2.3.2-*.whl",
+              "GDAL": "gdal-3.12.4-*.whl",
+              "Rasterio": "rasterio-1.4.3-*.whl",
+              "Matplotlib": "matplotlib-3.11.1-*.whl",
+              "Pandas": "pandas-2.3.2+2.g9f78ceb16d-*.whl",
+          }
+          for package, pattern in patterns.items():
+              matches = list(root.glob(pattern))
+              if len(matches) != 1:
+                  raise SystemExit(f"{package}: expected exactly one wheel matching {pattern}; found {matches}")
+              with zipfile.ZipFile(matches[0]) as wheel:
+                  bad = wheel.testzip()
+                  if bad:
+                      raise SystemExit(f"{matches[0]}: corrupt member {bad}")
+              print(f"{package}: {matches[0].name} ({matches[0].stat().st_size:,} bytes)")
+          wheels = sorted(root.glob("*.whl"))
+          if len(wheels) != 5:
+              raise SystemExit(f"Expected exactly 5 wheels, found {len(wheels)}")
+          PY
+          (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
+
+      - name: Create release and upload all wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="agis-python-wheels-cp313-2026.11.23"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" wheelhouse/*.whl wheelhouse/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" wheelhouse/*.whl wheelhouse/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "aGIS Android ARM64 Python wheels (CPython 3.13)" \
+              --notes "Verified Android ARM64 (API 24+) wheels for CPython 3.13: NumPy 2.3.2, GDAL 3.12.4, Rasterio 1.4.3, Matplotlib 3.11.1 and Chaquopy Pandas 2.3.2. SHA256SUMS is included." \
+              --prerelease
+          fi

@@ -16,6 +16,21 @@ object GisProject {
                 .put("geometryType", layer.geometryType)
                 .put("visible", layer.visible)
                 .put("crs", layer.crs)
+                .put("symbology", JSONObject()
+                    .put("renderer", layer.symbology.renderer)
+                    .put("attributeField", layer.symbology.attributeField)
+                    .put("colorRamp", layer.symbology.colorRamp)
+                    .put("classCount", layer.symbology.classCount)
+                    .put("classificationMethod", layer.symbology.classificationMethod)
+                    .put("manualBreaks", layer.symbology.manualBreaks)
+                    .put("fillColor", layer.symbology.fillColor)
+                    .put("lineColor", layer.symbology.lineColor)
+                    .put("pointColor", layer.symbology.pointColor)
+                    .put("outlineColor", layer.symbology.outlineColor)
+                    .put("opacity", layer.symbology.opacity.toDouble())
+                    .put("lineWidth", layer.symbology.lineWidth.toDouble())
+                    .put("pointSize", layer.symbology.pointSize.toDouble())
+                    .put("customColorRamp", JSONArray().also { colors -> layer.symbology.customColorRamp.forEach { colors.put(it) } }))
                 .put("geojson", GeoJson.encode(layer)))
         }
         return JSONObject()
@@ -43,6 +58,27 @@ object GisProject {
             layer.geometryType = item.optString("geometryType", layer.geometryType)
             layer.visible = item.optBoolean("visible", true)
             layer.crs = item.optString("crs", "EPSG:4326")
+            val style = item.optJSONObject("symbology") ?: JSONObject()
+            layer.symbology.renderer = style.optInt("renderer", 0).coerceIn(0, 2)
+            layer.symbology.attributeField = style.optString("attributeField", "")
+            layer.symbology.colorRamp = style.optInt("colorRamp", 0).coerceIn(0, 5)
+            layer.symbology.classCount = style.optInt("classCount", 5).coerceIn(2, 20)
+            layer.symbology.classificationMethod = style.optString("classificationMethod", "Equal Interval")
+                .takeIf { it in listOf("Equal Interval", "Quantile", "Natural Breaks (Jenks)", "Standard Deviation", "Manual Interval") }
+                ?: "Equal Interval"
+            layer.symbology.manualBreaks = style.optString("manualBreaks", "")
+            style.optJSONArray("customColorRamp")?.let { colors ->
+                val saved = (0 until colors.length()).map { colors.optString(it) }
+                    .filter { it.matches(Regex("#[0-9A-Fa-f]{6}")) }
+                if (saved.size >= 2) layer.symbology.customColorRamp = saved
+            }
+            layer.symbology.fillColor = style.optString("fillColor", "#70A7D8")
+            layer.symbology.lineColor = style.optString("lineColor", "#1769AA")
+            layer.symbology.pointColor = style.optString("pointColor", "#D65B48")
+            layer.symbology.outlineColor = style.optString("outlineColor", "#233746")
+            layer.symbology.opacity = style.optDouble("opacity", 0.32).toFloat().coerceIn(0f, 1f)
+            layer.symbology.lineWidth = style.optDouble("lineWidth", 2.5).toFloat().coerceIn(0.5f, 15f)
+            layer.symbology.pointSize = style.optDouble("pointSize", 5.0).toFloat().coerceIn(0.5f, 15f)
             layers.add(layer)
         }
         val view = root.optJSONObject("view") ?: JSONObject()
