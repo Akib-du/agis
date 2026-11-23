@@ -585,7 +585,7 @@ class MainActivity : Activity() {
             "MultiLineString" -> factory.createMultiLineString(arrayOf(factory.createLineString(coordinates)))
             "MultiPolygon" -> {
                 val closed = if (coordinates.first().equals2D(coordinates.last())) coordinates else coordinates + coordinates.first()
-                factory.createMultiPolygon(arrayOf(factory.createPolygon(factory.createLinearRing(closed.toTypedArray()))))
+                factory.createMultiPolygon(arrayOf(factory.createPolygon(factory.createLinearRing(closed))))
             }
             else -> return
         }
