@@ -255,6 +255,9 @@ class MainActivity : Activity() {
                 "Clip Raster" to { showRasterToolDialog("clip") },
                 "Reclassify" to { showRasterToolDialog("reclassify") },
                 "Resample" to { showRasterToolDialog("resample") },
+                "Slope" to { runRasterConversion("slope") },
+                "Aspect" to { runRasterConversion("aspect") },
+                "Hillshade" to { runRasterConversion("hillshade") },
                 "Raster Statistics" to { showRasterStatistics() })
             "Convert" -> listOf(
                 "Raster → GeoTIFF" to { runRasterConversion("raster-convert") },
@@ -1179,7 +1182,7 @@ class MainActivity : Activity() {
     private fun showRasterStatistics() {
         chooseRaster { raster ->
             Thread {
-                val details = PythonEngine.rasterioMetadata(this, raster.sourcePath)
+                val details = PythonEngine.rasterStatistics(this, raster.sourcePath)
                 runOnUiThread { message("Raster metadata and grid information\n\n$details") }
             }.start()
         }
@@ -1207,7 +1210,8 @@ class MainActivity : Activity() {
 
     private fun showPolygonToRasterDialog() {
         if (layers.isEmpty()) { message("Load or create a polygon layer first."); return }
-        val size = EditText(this).apply { setText("30"); inputType = 8194; hint = "Pixel size in layer CRS units" }
+        val defaultPixelSize = if (layers[active].crs == "EPSG:4326") "0.0003" else "30"
+        val size = EditText(this).apply { setText(defaultPixelSize); inputType = 8194; hint = "Pixel size in layer CRS units" }
         AlertDialog.Builder(this).setTitle("Polygon to Raster").setMessage("Burn value 1 inside polygons; 0 outside. Pixel size uses the active layer CRS units.")
             .setView(size).setPositiveButton("Run") { _, _ ->
                 val source = GeoJson.encode(layers[active])
