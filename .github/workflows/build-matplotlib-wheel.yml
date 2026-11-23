@@ -65,15 +65,16 @@ jobs:
           if source.count(anchor) != 1:
               raise SystemExit("Could not locate cibuildwheel Android environment hook")
 
-          addition = """    # Android extension modules must explicitly link against libpython.
-              python_lib = f"libpython{config.version}.so"
-              python_lib_path = python_dir / "prefix" / "lib" / python_lib
-              if not python_lib_path.is_file():
-                  raise RuntimeError(f"Missing target Python library: {python_lib_path}")
-              if "LDFLAGS" not in android_env:
-                  raise RuntimeError("Android environment did not define LDFLAGS")
-              android_env["LDFLAGS"] += f" -lpython{config.version}"
-          """
+          addition = "\\n".join([
+              "    # Android extension modules must explicitly link against libpython.",
+              "    python_lib = f\"libpython{config.version}.so\"",
+              "    python_lib_path = python_dir / \"prefix\" / \"lib\" / python_lib",
+              "    if not python_lib_path.is_file():",
+              "        raise RuntimeError(f\"Missing target Python library: {python_lib_path}\")",
+              "    if \"LDFLAGS\" not in android_env:",
+              "        raise RuntimeError(\"Android environment did not define LDFLAGS\")",
+              "    android_env[\"LDFLAGS\"] += f\" -lpython{config.version}\"",
+          ]) + "\\n"
           source = source.replace(anchor, anchor + addition, 1)
           path.write_text(source)
           print(f"Patched {path}")
