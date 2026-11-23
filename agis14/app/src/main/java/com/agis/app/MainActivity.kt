@@ -379,6 +379,9 @@ class MainActivity : Activity() {
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
             )
             "Edit" -> listOf(
+                Triple("＋", "Create Features") { createFeatures() },
+                Triple("✓", "Finish Sketch") { finishSketch() },
+                Triple("⇧", "Export Features") { exportFeatures() },
                 Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
                 Triple("✥", "Move") { beginMapEdit("DragFeature", "Drag selected feature to move") },
                 Triple("⟳", "Rotate") { message("Rotate tool is not yet available") },
@@ -488,8 +491,12 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 4, 16, 4) }
         val name = EditText(this).apply { setText("New_Features"); hint = "Feature class name" }
         val type = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Point", "LineString", "Polygon", "MultiPoint"))
-            setSelection(when (pendingSketchType) { "Line" -> 1; "Polygon" -> 2; else -> 0 })
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"))
+            setSelection(when (pendingSketchType) {
+                "Line" -> 2; "MultiLineString" -> 3; "Polygon" -> 4; "MultiPolygon" -> 5
+                "MultiPoint" -> 1; else -> 0
+            })
         }
         box.addView(name); box.addView(type)
         AlertDialog.Builder(this).setTitle("Create Feature Class").setView(box)
@@ -506,20 +513,55 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel") { _, _ -> pendingSketchType = null }.show()
     }
 
+    private fun createFeatures() {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(6), dp(16), dp(4)) }
+        val name = EditText(this).apply { setText("New_Features"); hint = "Feature class name"; setSingleLine(true) }
+        val geometry = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"))
+        }
+        panel.addView(TextView(this).apply { text = "FEATURE CLASS NAME"; textSize = 10f; setTextColor(uiMuted) })
+        panel.addView(name)
+        panel.addView(TextView(this).apply { text = "GEOMETRY TYPE"; textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(8), 0, 0) })
+        panel.addView(geometry)
+        AlertDialog.Builder(this).setTitle("Create Features")
+            .setMessage("Create a new editable layer, then digitize directly on the map.")
+            .setView(panel).setNegativeButton("Cancel", null)
+            .setPositiveButton("Create and Digitize") { _, _ ->
+                val type = geometry.selectedItem.toString()
+                val sketchType = when (type) {
+                    "Point", "MultiPoint" -> "Point"
+                    "LineString", "MultiLineString" -> "Line"
+                    else -> "Polygon"
+                }
+                layers.add(GisLayer(name = name.text.toString().trim().ifBlank { "New_Features" }, geometryType = type))
+                active = layers.lastIndex; selectedLayer = active; selectedFeature = -1
+                sketch.clear(); mode = sketchType; refresh(); render()
+                status.text = "Digitizing $type in ${layers[active].name} • tap map; Finish Sketch to save"
+            }.show()
+    }
+
     private fun beginSketch(type: String) {
         if (layers.isEmpty()) { pendingSketchType = type; createLayer(); return }
-        val expected = when (type) { "Point" -> listOf("Point", "MultiPoint"); "Line" -> listOf("LineString"); "Polygon" -> listOf("Polygon"); else -> emptyList() }
-        if (layers[active].geometryType !in expected) {
-            message("The active layer is ${layers[active].geometryType}. Create or activate a compatible feature class before drawing $type features.")
+        val geometryType = layers[active].geometryType
+        val expected = when (type) {
+            "Point" -> listOf("Point", "MultiPoint")
+            "Line" -> listOf("LineString", "MultiLineString")
+            "Polygon" -> listOf("Polygon", "MultiPolygon")
+            else -> emptyList()
+        }
+        if (geometryType !in expected) {
+            message("Active layer geometry is $geometryType. Choose a compatible layer or use Edit > Create Features.")
             return
         }
-        mode = type; sketch.clear(); status.text = "Tap map to add $type vertices • Edit > Finish sketch"
+        mode = type; sketch.clear(); status.text = "Tap map to add $type vertices • Edit > Finish Sketch"
     }
 
     private fun finishSketch() {
+        val layerType = layers.getOrNull(active)?.geometryType
         when (mode) {
-            "Line" -> if (sketch.size >= 2) addGeometry(sketch.toList(), "LineString") else { status.text = "A line needs at least two vertices"; return }
-            "Polygon" -> if (sketch.size >= 3) addGeometry(sketch.toList(), "Polygon") else { status.text = "A polygon needs at least three vertices"; return }
+            "Line" -> if (sketch.size >= 2) addGeometry(sketch.toList(), layerType ?: "LineString") else { status.text = "A line needs at least two vertices"; return }
+            "Polygon" -> if (sketch.size >= 3) addGeometry(sketch.toList(), layerType ?: "Polygon") else { status.text = "A polygon needs at least three vertices"; return }
             else -> { status.text = "No active line/polygon sketch"; return }
         }
         sketch.clear(); mode = null; status.text = "Feature saved to ${layers[active].name}"
@@ -537,6 +579,11 @@ class MainActivity : Activity() {
                 factory.createPolygon(factory.createLinearRing(closed))
             }
             "MultiPoint" -> factory.createMultiPointFromCoords(coordinates)
+            "MultiLineString" -> factory.createMultiLineString(arrayOf(factory.createLineString(coordinates)))
+            "MultiPolygon" -> {
+                val closed = if (coordinates.first().equals2D(coordinates.last())) coordinates else coordinates + coordinates.first()
+                factory.createMultiPolygon(arrayOf(factory.createPolygon(factory.createLinearRing(closed.toTypedArray()))))
+            }
             else -> return
         }
         layers[active].features.add(GisFeature(geometry = geometry, attributes = linkedMapOf("id" to (layers[active].features.size + 1).toString())))
