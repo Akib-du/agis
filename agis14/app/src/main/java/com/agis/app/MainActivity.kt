@@ -1218,7 +1218,7 @@ class MainActivity : Activity() {
 
 
     private fun handleMapEditTouch(event: MotionEvent): Boolean {
-        if (mode !in listOf("DragFeature", "DragVertex", "DragResize")) return false
+        if (mode != "DragFeature" && mode != "DragVertex" && mode != "DragResize") return false
         if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) return false
         val projection = map?.projection ?: return false
         val feature = layers[selectedLayer].features[selectedFeature]
@@ -1258,7 +1258,7 @@ class MainActivity : Activity() {
                         val target = dragHandleIndex
                         val last = updated.coordinates.lastIndex
                         updated.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
-                            if (index == target || (target == 0 && index == last)) {
+                            if (index == target || (target == 0 && index == last) || (target == last && index == 0)) {
                                 coordinate.x = current.longitude
                                 coordinate.y = current.latitude
                             }
