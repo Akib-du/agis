@@ -78,7 +78,7 @@ object GeoJson {
 data class GisRasterLayer(
     val id: String = UUID.randomUUID().toString(),
     var name: String,
-    val pngPath: String,
+    var pngPath: String,
     val topLeftLon: Double, val topLeftLat: Double,
     val topRightLon: Double, val topRightLat: Double,
     val bottomRightLon: Double, val bottomRightLat: Double,
