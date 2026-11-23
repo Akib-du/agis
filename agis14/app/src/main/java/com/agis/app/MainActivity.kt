@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private val rasters = mutableListOf<GisRasterLayer>()
     private var active = 0
     private lateinit var contents: LinearLayout
+    private lateinit var ribbonPanel: LinearLayout
     private lateinit var status: TextView
     private lateinit var coordinateReadout: TextView
     private var mode: String? = null
@@ -91,6 +92,16 @@ class MainActivity : Activity() {
         header.addView(headerButton("+ Open data") { openData() })
         header.addView(headerButton("+ GDB folder") { openGdbFolder() })
         root.addView(header)
+        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xffeef3f0.toInt()) }
+        val tabStrip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(5, 3, 5, 3) }
+        listOf("Project", "Map", "Layer", "Edit", "Analysis", "Layout").forEach { tab ->
+            tabs.addView(smallButton(tab) { showRibbonTab(tab) }.apply { textSize = 12f; minWidth = 76; minHeight = 42 })
+        }
+        tabStrip.addView(tabs); ribbon.addView(tabStrip)
+        ribbonPanel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(5, 3, 5, 3) }
+        ribbon.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(ribbonPanel) }, LinearLayout.LayoutParams(-1, 54))
+        root.addView(ribbon)
 
         val work = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE) }
         val sidebar = LinearLayout(this).apply {
@@ -123,9 +134,9 @@ class MainActivity : Activity() {
         zoomPanel.addView(mapControl("−", 34) { map?.animateCamera(CameraUpdateFactory.zoomOut()) })
         mapFrame.addView(zoomPanel, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.TOP))
         mapFrame.addView(mapControl("Draw", 42) { drawMenu() },
-            FrameLayout.LayoutParams(52, 42, Gravity.LEFT or Gravity.TOP).apply { topMargin = 82; leftMargin = 5 })
+            FrameLayout.LayoutParams(78, 46, Gravity.LEFT or Gravity.TOP).apply { topMargin = 82; leftMargin = 5 })
         mapFrame.addView(mapControl("My\nplace", 44) { currentLocation() },
-            FrameLayout.LayoutParams(58, 44, Gravity.LEFT or Gravity.TOP).apply { topMargin = 128; leftMargin = 5 })
+            FrameLayout.LayoutParams(78, 48, Gravity.LEFT or Gravity.TOP).apply { topMargin = 128; leftMargin = 5 })
 
         val topRight = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -150,7 +161,7 @@ class MainActivity : Activity() {
         mapFrame.addView(topRight, FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT or Gravity.TOP))
         mapFrame.addView(mapControl("▧\nSelect", 54) {
             mode = "Select"; status.text = "Select mode • tap a vector feature to edit it"
-        }, FrameLayout.LayoutParams(54, 56, Gravity.RIGHT or Gravity.TOP).apply { topMargin = 78; rightMargin = 7 })
+        }, FrameLayout.LayoutParams(78, 56, Gravity.RIGHT or Gravity.TOP).apply { topMargin = 78; rightMargin = 7 })
 
         coordinateReadout = TextView(this).apply {
             text = "Map coordinates appear here"; textSize = 9f; setTextColor(0xff39433e.toInt())
@@ -165,21 +176,8 @@ class MainActivity : Activity() {
             textSize = 10f; setTextColor(0xff56615b.toInt()); setPadding(9, 4, 9, 4); setBackgroundColor(Color.WHITE)
         }
         root.addView(status)
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(Color.WHITE) }
-        listOf("Map", "Layers", "Tools", "Layout", "Edit").forEach { tab ->
-            footer.addView(TextView(this).apply {
-                text = tab; textSize = 12f; gravity = Gravity.CENTER
-                setTextColor(if (tab == "Layers") 0xff176b4b.toInt() else 0xff4f5853.toInt())
-                setPadding(4, 11, 4, 11)
-                setOnClickListener {
-                    when (tab) {
-                        "Map" -> mapMenu(); "Layers" -> showContents(); "Tools" -> analysisMenu()
-                        "Layout" -> showLayout(); "Edit" -> editMenu()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, 43, 1f))
-        }
-        root.addView(footer)
+        showRibbonTab("Map")
+
         setContentView(root)
 
         mapView.onCreate(savedInstanceState)
@@ -196,7 +194,7 @@ class MainActivity : Activity() {
                         "Place" -> { addPlacemarkAt(p, "Map tap"); mode = null }
                         "Point" -> { addGeometry(listOf(p), if (layers.getOrNull(active)?.geometryType == "MultiPoint") "MultiPoint" else "Point"); mode = null }
                         "Line", "Polygon" -> { sketch.add(p); status.text = "$mode sketch: ${sketch.size} vertices • Edit > Finish sketch" }
-                        else -> identify(p)
+                        else -> { /* Plain map tap only updates coordinates; Identify is an explicit tool. */ }
                     }
                     true
                 }
@@ -212,17 +210,34 @@ class MainActivity : Activity() {
     }
 
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 9.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
-        setPadding(7, 6, 7, 6); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(-2, 34).apply { setMargins(2, 2, 2, 2) }
+        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff244b38.toInt())
+        minWidth = 76; minHeight = 42; setPadding(10, 7, 10, 7)
+        setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2, 44).apply { setMargins(3, 2, 3, 2) }
     }
 
     private fun mapControl(label: String, height: Int, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 13f; gravity = Gravity.CENTER; setTextColor(0xff26352d.toInt())
+        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xff26352d.toInt())
+        minWidth = 60; setPadding(5, 4, 5, 4)
         setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        layoutParams = LinearLayout.LayoutParams(36, height).apply { setMargins(1, 1, 1, 1) }
+        layoutParams = LinearLayout.LayoutParams(60, height).apply { setMargins(2, 2, 2, 2) }
     }
 
+    private fun showRibbonTab(tab: String) {
+        if (!::ribbonPanel.isInitialized) return
+        ribbonPanel.removeAllViews()
+        val tools: List<Pair<String, () -> Unit>> = when (tab) {
+            "Project" -> listOf("New" to { layers.clear(); rasters.clear(); active = 0; render(); refresh(); status.text = "New project" }, "Open project" to { openProject() }, "Save project" to { saveProject() }, "Open data" to { openData() })
+            "Map" -> listOf("Identify" to { mode = "Identify"; status.text = "Identify mode: tap a feature" }, "Select" to { mode = "Select"; status.text = "Select mode: tap a feature" }, "OpenStreetMap" to { setBasemap("OpenStreetMap") }, "Satellite" to { setBasemap("Satellite imagery") }, "No basemap" to { setBasemap("None") }, "My location" to { currentLocation() }, "Map properties" to { mapProperties() })
+            "Layer" -> listOf("Add vector / raster" to { openData() }, "Add GDB folder" to { openGdbFolder() }, "Attribute table" to { showTable() }, "Refresh layers" to { refresh() }, "Save active layer" to { if (layers.isNotEmpty()) saveGeoJson() else message("No vector layer is active") })
+            "Edit" -> listOf("Create feature class" to { createLayer() }, "Add field" to { addField() }, "Edit selected" to { editSelectedFeature() }, "Delete selected" to { deleteSelectedFeature() }, "Finish sketch" to { finishSketch() })
+            "Analysis" -> listOf("Buffer" to { buffer() }, "Clip" to { clip() }, "Merge" to { merge() }, "Reproject" to { reproject() })
+            "Layout" -> listOf("Open layout" to { showLayout() })
+            else -> emptyList()
+        }
+        tools.forEach { (label, action) -> ribbonPanel.addView(smallButton(label, action)) }
+        status.text = "$tab tools"
+    }
     private fun menu(title: String, items: List<String>, action: (Int) -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setItems(items.toTypedArray()) { _, index -> action(index) }.show()
     }
@@ -562,19 +577,74 @@ class MainActivity : Activity() {
 
     private fun importGdbTree(treeUri: Uri) {
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: error("Could not open the selected folder")
-        val rootName = rootDoc.name ?: "FileGeodatabase"
-        status.text = "Copying selected geodatabase folder into app storage…"
+        val rootName = rootDoc.name ?: "Selected folder"
+        status.text = "Copying folder and searching for all File Geodatabases…"
         Thread {
             try {
-                val target = File(cacheDir, "gdb_${System.currentTimeMillis()}").apply { mkdirs() }
+                val target = File(cacheDir, "gdb_" + System.currentTimeMillis()).apply { mkdirs() }
                 val copied = copyDocumentTree(rootDoc, target)
-                val gdb = if (copied.isDirectory && copied.name.endsWith(".gdb", true)) copied
-                    else copied.walkTopDown().firstOrNull { it.isDirectory && it.name.endsWith(".gdb", true) } ?: copied
-                runOnUiThread { importOgrDataset(gdb.absolutePath, rootName) }
-            } catch (e: Exception) { runOnUiThread { message("Could not copy File Geodatabase: ${e.message}") } }
+                val gdbDirs = copied.walkTopDown().filter { it.isDirectory && it.name.endsWith(".gdb", true) }.sortedBy { it.absolutePath }.toList()
+                if (gdbDirs.isEmpty()) {
+                    runOnUiThread { message("No .gdb folder was found inside '" + rootName + "'. Select the parent folder containing one or more .gdb folders.") }
+                    return@Thread
+                }
+                val entries = mutableListOf<Pair<String, String>>()
+                val diagnostics = mutableListOf<String>()
+                gdbDirs.forEach { gdb ->
+                    val names = GdalEngine.vectorLayers(gdb.absolutePath)
+                    if (names.isEmpty()) diagnostics.add(gdb.name + ": " + GdalEngine.inspect(gdb.absolutePath))
+                    names.forEach { layerName -> entries.add(gdb.absolutePath to layerName) }
+                }
+                runOnUiThread {
+                    if (entries.isEmpty()) message("Found " + gdbDirs.size + " GDB folder(s), but GDAL found no vector layers.\n\n" + diagnostics.joinToString("\n\n") + "\n\nAvailable drivers:\n" + GdalEngine.nativeDrivers())
+                    else showGdbLayerPicker(entries, gdbDirs.size)
+                }
+            } catch (e: Exception) { runOnUiThread { message("Could not scan File Geodatabase folder: " + e.message) } }
         }.start()
     }
 
+    private fun showGdbLayerPicker(entries: List<Pair<String, String>>, gdbCount: Int) {
+        val selected = BooleanArray(entries.size) { true }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(12, 6, 12, 6) }
+        panel.addView(TextView(this).apply { text = "Found " + gdbCount + " GDB folder(s) and " + entries.size + " vector layer(s). All layers are selected."; textSize = 13f; setTextColor(0xff26352d.toInt()); setPadding(4, 5, 4, 10) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        entries.forEachIndexed { index, entry ->
+            list.addView(CheckBox(this).apply {
+                text = File(entry.first).name + " / " + entry.second; textSize = 12f; isChecked = true; setPadding(4, 5, 4, 5)
+                setOnCheckedChangeListener { _, checked -> selected[index] = checked }
+            })
+        }
+        panel.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 420))
+        AlertDialog.Builder(this).setTitle("Load File Geodatabase layers").setView(panel)
+            .setPositiveButton("Load selected") { _, _ ->
+                val chosen = entries.filterIndexed { index, _ -> selected[index] }
+                if (chosen.isEmpty()) message("Select at least one layer.") else importGdbLayersSequentially(chosen)
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun importGdbLayersSequentially(entries: List<Pair<String, String>>) {
+        status.text = "Importing " + entries.size + " selected GDB layer(s)…"
+        Thread {
+            val imported = mutableListOf<GisLayer>()
+            val failures = mutableListOf<String>()
+            entries.forEachIndexed { index, entry ->
+                try {
+                    val json = GdalEngine.readVector(entry.first, entry.second)
+                    val layer = GeoJson.parse(json, File(entry.first).nameWithoutExtension + "_" + entry.second)
+                    layer.crs = "EPSG:4326"
+                    imported.add(layer)
+                } catch (e: Exception) { failures.add(File(entry.first).name + " / " + entry.second + ": " + e.message) }
+                runOnUiThread { status.text = "Reading GDB layers " + (index + 1) + "/" + entries.size + "…" }
+            }
+            runOnUiThread {
+                imported.forEach { layers.add(it) }
+                if (imported.isNotEmpty()) active = layers.lastIndex
+                render(); refresh()
+                status.text = "Loaded " + imported.size + "/" + entries.size + " GDB layers"
+                if (failures.isNotEmpty()) message("Loaded " + imported.size + " layer(s); " + failures.size + " failed:\n\n" + failures.joinToString("\n\n"))
+            }
+        }.start()
+    }
     private fun copyDocumentTree(document: DocumentFile, parent: File): File {
         val name = (document.name ?: "folder").replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(parent, name)
