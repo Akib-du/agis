@@ -938,8 +938,103 @@ class MainActivity : Activity() {
         } }
         if (best == null) { status.text = "No vector feature found near the tapped location"; return }
         selectedLayer = best!!.first; selectedFeature = best!!.second; active = selectedLayer
-        status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1}"
-        editFeature(selectedLayer, selectedFeature)
+        selectedHandleIndex = -1
+        render()
+        status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1}. Choose Edit vertices, Move feature or Resize feature."
+    }
+
+    private fun requireSelectionForEdit(editMode: String) {
+        if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) {
+            message("First choose Edit > Select feature and tap a feature on the map.")
+            mode = "Select"
+            return
+        }
+        active = selectedLayer
+        mode = editMode
+        selectedHandleIndex = -1
+        render()
+        status.text = when (editMode) {
+            "Vertex Edit" -> "Vertex editing: drag a yellow vertex handle"
+            "Move Feature" -> "Move feature: drag anywhere on the selected feature"
+            else -> "Resize feature: drag outward or inward from the selected feature centre"
+        }
+    }
+
+    private fun handleEditTouch(event: MotionEvent): Boolean {
+        if (mode !in listOf("Vertex Edit", "Move Feature", "Resize Feature")) return false
+        if (selectedLayer !in layers.indices || selectedFeature !in layers[selectedLayer].features.indices) return false
+        val projection = map?.projection ?: return false
+        val feature = layers[selectedLayer].features[selectedFeature]
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val original = feature.geometry.copy()
+                val start = projection.fromScreenLocation(PointF(event.x, event.y))
+                if (mode == "Vertex Edit") {
+                    val nearest = original.coordinates.mapIndexed { index, coordinate ->
+                        val screen = projection.toScreenLocation(LatLng(coordinate.y, coordinate.x))
+                        Triple(index, screen, kotlin.math.hypot((screen.x - event.x).toDouble(), (screen.y - event.y).toDouble()))
+                    }.minByOrNull { it.third }
+                    if (nearest == null || nearest.third > 34.0) return false
+                    selectedHandleIndex = nearest.first
+                }
+                dragStart = start
+                dragOriginal = original
+                if (mode == "Resize Feature") {
+                    val center = original.centroid.coordinate
+                    val centerScreen = projection.toScreenLocation(LatLng(center.y, center.x))
+                    dragStartDistance = kotlin.math.hypot((event.x - centerScreen.x).toDouble(), (event.y - centerScreen.y).toDouble()).coerceAtLeast(1.0)
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val start = dragStart ?: return true
+                val original = dragOriginal ?: return true
+                val current = projection.fromScreenLocation(PointF(event.x, event.y))
+                val updated = original.copy()
+                when (mode) {
+                    "Vertex Edit" -> {
+                        var index = 0
+                        val target = selectedHandleIndex
+                        val replacement = Coordinate(current.longitude, current.latitude)
+                        val last = updated.coordinates.lastIndex
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { coordinate ->
+                            if (index == target || (target == 0 && index == last)) {
+                                coordinate.x = replacement.x; coordinate.y = replacement.y
+                            }
+                            index++
+                        })
+                    }
+                    "Move Feature" -> {
+                        val dx = current.longitude - start.longitude
+                        val dy = current.latitude - start.latitude
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { c -> c.x += dx; c.y += dy })
+                    }
+                    "Resize Feature" -> {
+                        val center = original.centroid.coordinate
+                        val centerScreen = projection.toScreenLocation(LatLng(center.y, center.x))
+                        val distance = kotlin.math.hypot((event.x - centerScreen.x).toDouble(), (event.y - centerScreen.y).toDouble())
+                        val scale = (distance / dragStartDistance).coerceIn(0.01, 100.0)
+                        updated.apply(org.locationtech.jts.geom.CoordinateFilter { c ->
+                            c.x = center.x + (c.x - center.x) * scale
+                            c.y = center.y + (c.y - center.y) * scale
+                        })
+                    }
+                }
+                updated.geometryChanged()
+                feature.geometry = updated
+                render()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragStart = null
+                dragOriginal = null
+                selectedHandleIndex = -1
+                render()
+                status.text = "Geometry updated in memory. Export or save the layer to keep the changes."
+                return true
+            }
+        }
+        return false
     }
 
     private fun placemarkMenu() = menu("Insert placemark", listOf("Add at My location (GPS/network)", "Tap map to place", "Place at map centre")) {
@@ -1039,6 +1134,108 @@ class MainActivity : Activity() {
         val east = maxOf(raster.topLeftLon, raster.topRightLon, raster.bottomRightLon, raster.bottomLeftLon)
         val west = minOf(raster.topLeftLon, raster.topRightLon, raster.bottomRightLon, raster.bottomLeftLon)
         map?.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(north, east, south, west), 50))
+    }
+
+
+    private fun availableRasters(): List<GisRasterLayer> =
+        rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+
+    private fun chooseRaster(action: (GisRasterLayer) -> Unit) {
+        val available = availableRasters()
+        if (available.isEmpty()) { message("Load a GeoTIFF, IMG or VRT raster first. Raster processing needs the original source file."); return }
+        if (available.size == 1) action(available.first())
+        else menu("Choose input raster", available.map { it.name }) { action(available[it]) }
+    }
+
+    private fun showRasterToolDialog(tool: String) {
+        chooseRaster { raster ->
+            val input = EditText(this).apply {
+                textSize = 14f
+                when (tool) {
+                    "calculator" -> { setText("A * 1.0"); hint = "Use A and NumPy functions (e.g. A * 0.0001)" }
+                    "clip" -> { hint = "west,south,east,north in raster CRS"; setText("") }
+                    "reclassify" -> { setText("5"); hint = "Number of equal-interval classes" }
+                    "resample" -> { setText("1024,1024"); hint = "Output width,height in pixels" }
+                }
+            }
+            val title = when (tool) {
+                "calculator" -> "Raster Calculator • A = band 1"
+                "clip" -> "Clip Raster • west,south,east,north"
+                "reclassify" -> "Reclassify • equal interval"
+                else -> "Resample • output width,height"
+            }
+            AlertDialog.Builder(this).setTitle(title).setMessage("Input: ${raster.name}").setView(input)
+                .setPositiveButton("Run") { _, _ ->
+                    runRasterTask(tool, raster.sourcePath, "tif", input.text.toString().trim(),
+                        "${raster.name}_${tool}.tif", "image/tiff")
+                }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun showRasterStatistics() {
+        chooseRaster { raster ->
+            Thread {
+                val details = PythonEngine.rasterioMetadata(this, raster.sourcePath)
+                runOnUiThread { message("Raster metadata and grid information\n\n$details") }
+            }.start()
+        }
+    }
+
+    private fun runRasterConversion(action: String) {
+        chooseRaster { raster ->
+            val ext = if (action == "raster-to-polygon") "gpkg" else "tif"
+            val mime = if (ext == "gpkg") "application/geopackage+sqlite3" else "image/tiff"
+            runRasterTask(action, raster.sourcePath, ext, "", "${raster.name}_${action}.$ext", mime)
+        }
+    }
+
+    private fun runVectorConversion(extension: String) {
+        if (layers.isEmpty()) { message("Load or create a vector layer first."); return }
+        val ext = when (extension) { "gpkg" -> "gpkg"; "kml" -> "kml"; else -> "geojson" }
+        val mime = when (ext) {
+            "gpkg" -> "application/geopackage+sqlite3"
+            "kml" -> "application/vnd.google-earth.kml+xml"
+            else -> "application/geo+json"
+        }
+        val source = GeoJson.encode(layers[active])
+        runRasterTask("vector-convert", source, ext, "", "${layers[active].name}.$ext", mime)
+    }
+
+    private fun showPolygonToRasterDialog() {
+        if (layers.isEmpty()) { message("Load or create a polygon layer first."); return }
+        val size = EditText(this).apply { setText("30"); inputType = 8194; hint = "Pixel size in layer CRS units" }
+        AlertDialog.Builder(this).setTitle("Polygon to Raster").setMessage("Burn value 1 inside polygons; 0 outside. Pixel size uses the active layer CRS units.")
+            .setView(size).setPositiveButton("Run") { _, _ ->
+                val source = GeoJson.encode(layers[active])
+                runRasterTask("polygon-to-raster", source, "tif", size.text.toString().trim(),
+                    "${layers[active].name}_rasterized.tif", "image/tiff")
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun runRasterTask(action: String, input: String, extension: String, options: String,
+                              suggestedName: String, mime: String) {
+        val output = File(cacheDir, "agis_${System.currentTimeMillis()}_${suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+        status.text = "Running $action…"
+        Thread {
+            try {
+                PythonEngine.runRasterTool(this, action, input, output.absolutePath, options)
+                if (!output.exists() || output.length() == 0L) error("Processing finished without creating an output file")
+                runOnUiThread {
+                    pendingExportFile = output
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mime
+                        putExtra(Intent.EXTRA_TITLE, suggestedName)
+                    }, exportCode)
+                    status.text = "$action complete • choose where to save the output"
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "$action failed"
+                    message("$action failed.\n\n${e.message ?: "Unknown processing error"}")
+                }
+            }
+        }.start()
     }
 
     private fun buffer() {
