@@ -1252,8 +1252,10 @@ class MainActivity : Activity() {
     private fun vectorRampColors(index: Int): List<String> = when (index) {
         1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
         2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB")
-        3 -> listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD")
-        4 -> listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921")
+        0 -> listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD")
+        1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
+        2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB")
+        3 -> listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921")
         else -> listOf("#313695", "#4575B4", "#FFFFBF", "#F46D43", "#A50026")
     }
 
