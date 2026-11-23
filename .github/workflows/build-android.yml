@@ -2,7 +2,7 @@ name: Build aGIS Android APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, feat/raster-conversion-map-edit-export]
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
