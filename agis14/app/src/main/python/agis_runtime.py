@@ -177,9 +177,35 @@ def raster_resample(input_path, output_path, width, height):
     return _raster_write(output_path, data, profile)
 
 
+def raster_terrain(input_path, output_path, processing):
+    from osgeo import gdal
+    if processing not in ("slope", "aspect", "hillshade"):
+        raise ValueError("Terrain operation must be slope, aspect or hillshade")
+    result = gdal.DEMProcessing(output_path, input_path, processing)
+    if result is None:
+        raise RuntimeError("GDAL DEMProcessing failed")
+    result.FlushCache()
+    result = None
+    return output_path
+
+
+def raster_statistics(path):
+    import rasterio
+    with rasterio.open(path) as src:
+        values = src.read(1, masked=True).compressed().astype("float64")
+        if values.size == 0:
+            raise ValueError("Raster has no valid cells")
+        return {
+            "width": src.width, "height": src.height, "crs": str(src.crs),
+            "nodata": src.nodata, "valid_cells": int(values.size),
+            "min": float(values.min()), "max": float(values.max()),
+            "mean": float(values.mean()), "std": float(values.std())
+        }
+
+
 def raster_convert(input_path, output_path):
     from osgeo import gdal
-    fmt = "COG" if output_path.lower().endswith(".tif") else "GTiff"
+    fmt = "GTiff"
     ds = gdal.Open(input_path)
     if ds is None:
         raise RuntimeError("GDAL could not open the source raster")
