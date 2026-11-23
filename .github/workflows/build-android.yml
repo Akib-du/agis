@@ -14,6 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -160,6 +161,65 @@ jobs:
               for prefix in ("_gdal.", "_ogr.", "_osr.", "_gdal_array."):
                   assert any(name.rsplit("/", 1)[-1].startswith(prefix) for name in native), f"Missing {prefix} extension"
               print(f"Validated GDAL Python bindings: {len(native)} native osgeo modules")
+          PY
+
+      - name: Download and validate NumPy 2 compatible Matplotlib Android wheel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MPL_RUN_ID="$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow build-matplotlib-wheel.yml \
+            --branch feat/arcgis-pro-ribbon-workspace \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId')"
+          if [[ -z "$MPL_RUN_ID" || "$MPL_RUN_ID" == "null" ]]; then
+            echo "No successful Matplotlib Android ARM64 wheel build found"
+            exit 1
+          fi
+
+          ARTIFACT_DIR="$RUNNER_TEMP/matplotlib-artifact"
+          mkdir -p "$ARTIFACT_DIR" agis14/app/wheels
+          gh run download "$MPL_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name matplotlib-3.11.1-numpy-2.3.2-cp313-android24-arm64 \
+            --dir "$ARTIFACT_DIR"
+
+          WHEEL_NAME=matplotlib-3.11.1-cp313-cp313-android_24_arm64_v8a.whl
+          WHEEL_SOURCE="$ARTIFACT_DIR/$WHEEL_NAME"
+          WHEEL_DEST="agis14/app/wheels/$WHEEL_NAME"
+          test -s "$WHEEL_SOURCE"
+
+          # Verify the checksum when the artifact includes a well-formed manifest.
+          if [[ -f "$ARTIFACT_DIR/SHA256SUMS" ]] && \
+             grep -Eq "^[0-9a-fA-F]{64}  $WHEEL_NAME$" "$ARTIFACT_DIR/SHA256SUMS"; then
+            (cd "$ARTIFACT_DIR" && sha256sum --check SHA256SUMS)
+          else
+            echo "No valid checksum manifest in this earlier artifact; validating wheel contents."
+          fi
+
+          cp "$WHEEL_SOURCE" "$WHEEL_DEST"
+          python -m zipfile -t "$WHEEL_DEST"
+          python - "$WHEEL_DEST" <<'PY'
+          import pathlib, sys, zipfile
+          wheel = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              metadata_name = next((n for n in names if n.endswith(".dist-info/METADATA")), None)
+              assert metadata_name, "Wheel metadata missing"
+              metadata = archive.read(metadata_name).decode()
+              assert "Name: matplotlib" in metadata, "Wrong package in wheel"
+              assert "Version: 3.11.1" in metadata, "Unexpected Matplotlib version"
+              assert "Requires-Python: >=3.11" in metadata, "Unexpected Python requirement"
+              assert "Requires-Dist: numpy>=1.25" in metadata, "NumPy 2 compatible requirement missing"
+              extensions = [n for n in names if n.startswith("matplotlib/") and n.endswith(".so")]
+              assert len(extensions) == 8, f"Expected 8 native Matplotlib modules, got {len(extensions)}"
+              assert "matplotlib.libs/libc++_shared-d523468d.so" in names, "Bundled C++ runtime missing"
+              print(f"Validated Matplotlib {3.11 + 0.1:.1f} wheel: {len(extensions)} native modules, {wheel.stat().st_size:,} bytes")
           PY
 
       - name: Set up Gradle 8.9
