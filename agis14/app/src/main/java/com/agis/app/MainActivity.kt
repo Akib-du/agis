@@ -912,7 +912,7 @@ class MainActivity : Activity() {
             rasters.forEachIndexed { i, raster ->
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
                 row.addView(CheckBox(this).apply { isChecked = raster.visible; setOnCheckedChangeListener { _, visible -> raster.visible = visible; render() } })
-                row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(0xff31423a.toInt()); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(smallButton("⋮") { menu(raster.name, listOf("Zoom to raster", "Remove raster")) { action ->
                     if (action == 0) zoomRaster(raster) else { rasters.removeAt(i); render(); refresh() }
                 } })
@@ -925,7 +925,7 @@ class MainActivity : Activity() {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 3, 2, 3) }
                 row.addView(CheckBox(this).apply { isChecked = layer.visible; setOnCheckedChangeListener { _, visible -> layer.visible = visible; render() } })
                 row.addView(TextView(this).apply {
-                    text = "■  ${layer.name}\n    ${layer.features.size} features · ${layer.geometryType}"; textSize = 10f; setTextColor(0xff31423a.toInt()); setPadding(3, 3, 3, 3)
+                    text = "■  ${layer.name}\n    ${layer.features.size} features · ${layer.geometryType}"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3)
                     setOnClickListener { active = i; selectedLayer = i; showTable() }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(smallButton("Table") { active = i; selectedLayer = i; showTable() })
