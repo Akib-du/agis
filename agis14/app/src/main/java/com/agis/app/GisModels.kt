@@ -9,7 +9,13 @@ data class GisFeature(val id:String=UUID.randomUUID().toString(), var geometry:G
                       val attributes:LinkedHashMap<String,String> = linkedMapOf())
 data class GisLayer(val id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
                     val features:MutableList<GisFeature> = mutableListOf(), var visible:Boolean=true,
-                    var crs:String="EPSG:4326")
+                    var crs:String="EPSG:4326", val symbology:GisVectorStyle=GisVectorStyle())
+
+data class GisVectorStyle(
+    var renderer:Int=0, var attributeField:String="", var colorRamp:Int=0,
+    var fillColor:String="#70A7D8", var lineColor:String="#1769AA", var pointColor:String="#D65B48",
+    var outlineColor:String="#233746", var opacity:Float=0.32f, var lineWidth:Float=2.5f, var pointSize:Float=5f
+)
 
 object GeoJson {
     private val gf=GeometryFactory()
