@@ -605,6 +605,7 @@ class MainActivity : Activity() {
             .setMessage("Create a new editable layer, then digitize directly on the map.")
             .setView(panel).setNegativeButton("Cancel", null)
             .setPositiveButton("Create and Digitize") { _, _ ->
+                pushUndo()
                 val type = geometry.selectedItem.toString()
                 val sketchType = when (type) {
                     "Point" -> "Point"
@@ -638,6 +639,7 @@ class MainActivity : Activity() {
 
     private fun finishSketch() {
         val layerType = layers.getOrNull(active)?.geometryType
+        if (sketch.isNotEmpty() && mode != null) pushUndo()
         when (mode) {
             "MultiPoint" -> if (sketch.isNotEmpty()) addGeometry(sketch.toList(), "MultiPoint") else { status.text = "Add at least one point"; return }
             "Line" -> if (sketch.size >= 2) addGeometry(sketch.toList(), layerType ?: "LineString") else { status.text = "A line needs at least two vertices"; return }
