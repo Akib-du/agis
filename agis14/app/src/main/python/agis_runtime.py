@@ -211,7 +211,7 @@ def raster_calculator_multi(inputs_json, expression, output_path, resampling="bi
             for _, window in ref.block_windows(1):
                 arrays = {
                     key: aligned[key].read(inputs[key]["band"], window=window, masked=True)
-                        .filled(np.nan).astype("float32")
+                        .astype("float32").filled(np.nan)
                     for key in inputs
                 }
                 namespace = dict(arrays)
