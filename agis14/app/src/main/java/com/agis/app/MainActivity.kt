@@ -1480,13 +1480,15 @@ class MainActivity : Activity() {
                 row.addView(CheckBox(this).apply { isChecked = raster.visible; setOnCheckedChangeListener { _, visible -> raster.visible = visible; render() } })
                 row.addView(TextView(this).apply { text = "▧  ${raster.name}\n    georeferenced raster"; textSize = 10f; setTextColor(Color.WHITE); setPadding(3, 3, 3, 3) }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(smallButton("Style") { showRasterSymbology(raster) })
-                row.addView(smallButton("⋮") { menu(raster.name, listOf("Symbology", "Rename raster", "Export raster", "Zoom to raster", "Remove raster")) { action ->
+                row.addView(smallButton("⋮") { menu(raster.name, listOf("Symbology", "Layer Properties", "Clear Selection", "Rename raster", "Export raster", "Zoom to raster", "Remove raster")) { action ->
                     when (action) {
                         0 -> showRasterSymbology(raster)
-                        1 -> renameRaster(raster)
-                        2 -> exportRaster(raster)
-                        3 -> zoomRaster(raster)
-                        4 -> { rasters.removeAt(i); render(); refresh() }
+                        1 -> showRasterProperties(raster)
+                        2 -> clearFeatureSelection()
+                        3 -> renameRaster(raster)
+                        4 -> exportRaster(raster)
+                        5 -> zoomRaster(raster)
+                        6 -> { rasters.removeAt(i); render(); refresh() }
                     }
                 } })
                 contents.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; addView(row) })
@@ -1575,17 +1577,109 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Layer Properties", "Clear Selection", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
         when (it) {
             0 -> showVectorSymbology(layers[active])
             1 -> showTable()
-            2 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
-            3 -> saveGeoJson()
-            4 -> exportVectorAs("Shapefile")
-            5 -> zoomLayer()
-            6 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            7 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            2 -> showVectorProperties(layers[active])
+            3 -> clearFeatureSelection()
+            4 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
+            5 -> saveGeoJson()
+            6 -> exportVectorAs("Shapefile")
+            7 -> zoomLayer()
+            8 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
+            9 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
+    }
+
+    private fun clearFeatureSelection() {
+        selectedLayer = -1
+        selectedFeature = -1
+        render()
+        refresh()
+        status.text = "Feature selection cleared"
+    }
+
+    private fun showVectorProperties(layer: GisLayer) {
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
+        val extent = layer.features.mapNotNull { feature ->
+            runCatching { feature.geometry.envelopeInternal }.getOrNull()
+        }.takeIf { it.isNotEmpty() }
+        val bounds = extent?.let { boxes ->
+            listOf(boxes.minOf { it.minX }, boxes.minOf { it.minY }, boxes.maxOf { it.maxX }, boxes.maxOf { it.maxY })
+        }
+        val details = buildString {
+            appendLine("SOURCE")
+            appendLine("Storage: In-memory vector layer")
+            appendLine("Original file path: Not retained by this import session")
+            appendLine()
+            appendLine("STATISTICS")
+            appendLine("Feature count: ${layer.features.size}")
+            appendLine("Geometry type: ${layer.geometryType}")
+            appendLine("Attribute field count: ${fields.size}")
+            appendLine("Attribute fields: ${fields.joinToString().ifBlank { "None" }}")
+            appendLine("Extent (min X, min Y, max X, max Y): ${bounds?.joinToString { String.format(Locale.US, "%.6f", it) } ?: "Unavailable"}")
+            appendLine()
+            appendLine("METADATA")
+            appendLine("Layer name: ${layer.name}")
+            appendLine("Layer ID: ${layer.id}")
+            appendLine("Feature attributes are held in the current project memory.")
+            appendLine()
+            appendLine("SPATIAL REFERENCE")
+            appendLine("Coordinate reference system: ${layer.crs}")
+            appendLine("Map display coordinates: longitude / latitude")
+        }
+        showPropertiesDialog(layer.name, details)
+    }
+
+    private fun showRasterProperties(raster: GisRasterLayer) {
+        val source = raster.sourcePath
+        status.text = "Reading raster layer properties…"
+        Thread {
+            val inspect = if (source.isNotBlank() && File(source).exists())
+                runCatching { GdalEngine.inspect(source) }.getOrElse { "GDAL inspection failed: ${it.message}" }
+            else "Original raster source is unavailable."
+            val metadata = if (source.isNotBlank() && File(source).exists())
+                runCatching { PythonEngine.rasterioMetadata(this, source) }.getOrElse { "Rasterio metadata failed: ${it.message}" }
+            else "Unavailable"
+            val statistics = if (source.isNotBlank() && File(source).exists())
+                runCatching { PythonEngine.rasterStatistics(this, source) }.getOrElse { "Statistics failed: ${it.message}" }
+            else "Unavailable"
+            runOnUiThread {
+                val details = buildString {
+                    appendLine("SOURCE")
+                    appendLine("File: ${source.ifBlank { "Unavailable" }}")
+                    appendLine("Preview: ${raster.pngPath}")
+                    appendLine()
+                    appendLine("STATISTICS")
+                    appendLine(statistics)
+                    appendLine()
+                    appendLine("METADATA")
+                    appendLine(metadata)
+                    appendLine()
+                    appendLine("GDAL DATASET INSPECTION")
+                    appendLine(inspect)
+                    appendLine()
+                    appendLine("SPATIAL REFERENCE")
+                    appendLine("CRS and geotransform details are included in the GDAL / Rasterio metadata above.")
+                }
+                showPropertiesDialog(raster.name, details)
+                status.text = "Layer properties loaded • ${raster.name}"
+            }
+        }.start()
+    }
+
+    private fun showPropertiesDialog(title: String, details: String) {
+        val body = TextView(this).apply {
+            text = details
+            textSize = 12f
+            setTextColor(0xff243545.toInt())
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        val scroll = ScrollView(this).apply { addView(body) }
+        AlertDialog.Builder(this).setTitle("Layer Properties • $title")
+            .setView(scroll).setPositiveButton("Close", null).show()
     }
 
     private fun showTable() {
