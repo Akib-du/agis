@@ -6,6 +6,11 @@ on:
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "agis14/**"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
 permissions:
@@ -156,6 +161,9 @@ jobs:
                   assert any(name.rsplit("/", 1)[-1].startswith(prefix) for name in native), f"Missing {prefix} extension"
               print(f"Validated GDAL Python bindings: {len(native)} native osgeo modules")
           PY
+
+      - name: Validate embedded Python syntax
+        run: python -m py_compile agis14/app/src/main/python/agis_runtime.py
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
