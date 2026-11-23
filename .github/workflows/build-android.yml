@@ -1,5 +1,5 @@
 name: Build aGIS Android APK
-# CI retrigger after fixing the OpenTopography plugin Kotlin compilation issue.
+# Build the integrated aGIS application with native OpenTopography DEM download.
 
 on:
   pull_request:
@@ -232,15 +232,7 @@ jobs:
 
       - name: Build debug APK
         working-directory: agis14
-        run: gradle --no-daemon --stacktrace :app:assembleDebug :opentopo-plugin:assembleDebug
-
-      - name: Upload standalone OpenTopography plugin APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: aGIS-OpenTopography-DEM-Downloader-arm64
-          path: agis14/opentopo-plugin/build/outputs/apk/debug/opentopo-plugin-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
 
       - name: Validate packaged GDAL and Rasterio native dependencies
         shell: bash
