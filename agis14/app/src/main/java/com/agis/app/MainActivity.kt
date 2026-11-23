@@ -38,6 +38,8 @@ import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
 import org.maplibre.geojson.FeatureCollection
@@ -718,13 +720,13 @@ class MainActivity : Activity() {
         val style = map?.style ?: return
         syncLayerOrder()
         // Remove previous overlays first so the Contents order is also the map drawing order.
-        layerOrder.forEach { token ->
+        layerOrder.asReversed().forEach { token ->
             val id = token.substringAfter(':')
             if (token.startsWith("R:")) {
                 runCatching { style.removeLayer("agis_raster_layer_$id") }
                 runCatching { style.removeSource("agis_raster_source_$id") }
             } else {
-                listOf("point", "line", "fill").forEach { part -> runCatching { style.removeLayer("agis_vector_${part}_$id") } }
+                listOf("label", "point", "line", "fill").forEach { part -> runCatching { style.removeLayer("agis_vector_${part}_$id") } }
                 runCatching { style.removeSource("agis_vector_source_$id") }
             }
         }
@@ -749,6 +751,21 @@ class MainActivity : Activity() {
                 style.addLayer(FillLayer("agis_vector_fill_$id", sourceId).withProperties(PropertyFactory.fillColor("#70A7D8"), PropertyFactory.fillOpacity(0.32f)))
                 style.addLayer(LineLayer("agis_vector_line_$id", sourceId).withProperties(PropertyFactory.lineColor("#1769AA"), PropertyFactory.lineWidth(2.5f)))
                 style.addLayer(CircleLayer("agis_vector_point_$id", sourceId).withProperties(PropertyFactory.circleColor("#D65B48"), PropertyFactory.circleRadius(5f)))
+                if (layer.labelsVisible && layer.labelField.isNotBlank() && layer.features.any { it.attributes.containsKey(layer.labelField) }) {
+                    val labelProperties = mutableListOf(
+                        PropertyFactory.textField(Expression.get(layer.labelField)),
+                        PropertyFactory.textSize(layer.labelTextSize),
+                        PropertyFactory.textColor(layer.labelTextColor),
+                        PropertyFactory.textHaloColor(layer.labelHaloColor),
+                        PropertyFactory.textHaloWidth(layer.labelHaloWidth),
+                        PropertyFactory.textAllowOverlap(false),
+                        PropertyFactory.textIgnorePlacement(false)
+                    )
+                    if (layer.labelPlacement == "line" || layer.features.any { it.geometry.geometryType.contains("Line") }) {
+                        labelProperties.add(PropertyFactory.symbolPlacement("line"))
+                    }
+                    style.addLayer(SymbolLayer("agis_vector_label_$id", sourceId).withProperties(*labelProperties.toTypedArray()))
+                }
             }
         }
     }
@@ -826,14 +843,90 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Attribute table", "Rename", "Export GeoJSON", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Attribute table", "Rename", "Export GeoJSON", "Zoom to layer", "Create feature", "Label settings", "Remove layer")) {
         when (it) {
             0 -> showTable()
             1 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
             2 -> saveGeoJson(); 3 -> zoomLayer()
             4 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            5 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            5 -> showLabelSettings(active)
+            6 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
+    }
+
+    private fun showLabelSettings(layerIndex: Int) {
+        val layer = layers.getOrNull(layerIndex) ?: return
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
+        if (fields.isEmpty()) { message("This layer has no attribute fields. Add a field and values before enabling labels."); return }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 12, 18, 8); setBackgroundColor(Color.WHITE) }
+        fun heading(value: String) {
+            panel.addView(TextView(this).apply { text = value; textSize = 12f; setTextColor(0xff202a25.toInt()); setPadding(0, 8, 0, 3); setTypeface(null, 1) })
+        }
+        val enabled = CheckBox(this).apply { text = "Enable labels"; setTextColor(0xff202a25.toInt()); isChecked = layer.labelsVisible }
+        heading("Label visibility"); panel.addView(enabled)
+        heading("Label field")
+        val fieldSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, fields)
+            setSelection(fields.indexOf(layer.labelField).takeIf { it >= 0 } ?: 0)
+        }
+        panel.addView(fieldSpinner)
+        heading("Font size")
+        val sizeValue = TextView(this).apply { setTextColor(0xff202a25.toInt()); text = "${layer.labelTextSize.toInt()} sp" }
+        panel.addView(sizeValue)
+        val size = SeekBar(this).apply {
+            max = 20; progress = (layer.labelTextSize.toInt() - 8).coerceIn(0, 20)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { sizeValue.text = "${progress + 8} sp" }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        panel.addView(size)
+        val paletteNames = listOf("Black", "White", "Dark green", "Navy", "Red", "Yellow")
+        val paletteColors = listOf("#202020", "#FFFFFF", "#176B4B", "#173B70", "#C62828", "#F9D648")
+        heading("Font color")
+        val fontColor = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, paletteNames)
+            setSelection(paletteColors.indexOf(layer.labelTextColor).coerceAtLeast(0))
+        }
+        panel.addView(fontColor)
+        heading("Halo / outline color")
+        val haloColor = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, paletteNames)
+            setSelection(paletteColors.indexOf(layer.labelHaloColor).coerceAtLeast(1))
+        }
+        panel.addView(haloColor)
+        heading("Halo width")
+        val haloValue = TextView(this).apply { setTextColor(0xff202a25.toInt()); text = String.format(Locale.US, "%.1f", layer.labelHaloWidth) }
+        panel.addView(haloValue)
+        val halo = SeekBar(this).apply {
+            max = 50; progress = (layer.labelHaloWidth * 10).toInt().coerceIn(0, 50)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { haloValue.text = String.format(Locale.US, "%.1f", progress / 10f) }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        panel.addView(halo)
+        heading("Placement")
+        val placement = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Automatic", "Along lines"))
+            setSelection(if (layer.labelPlacement == "line") 1 else 0)
+        }
+        panel.addView(placement)
+        val scroll = ScrollView(this).apply { addView(panel) }
+        AlertDialog.Builder(this).setTitle("Label settings • ${layer.name}").setView(scroll)
+            .setPositiveButton("Apply") { _, _ ->
+                layer.labelsVisible = enabled.isChecked
+                layer.labelField = fieldSpinner.selectedItem.toString()
+                layer.labelTextSize = (size.progress + 8).toFloat()
+                layer.labelTextColor = paletteColors[fontColor.selectedItemPosition]
+                layer.labelHaloColor = paletteColors[haloColor.selectedItemPosition]
+                layer.labelHaloWidth = halo.progress / 10f
+                layer.labelPlacement = if (placement.selectedItemPosition == 1) "line" else "point"
+                render(); refresh()
+                status.text = if (layer.labelsVisible) "Labels enabled for ${layer.name}" else "Labels disabled for ${layer.name}"
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun showTable() {
