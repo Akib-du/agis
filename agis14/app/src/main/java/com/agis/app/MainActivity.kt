@@ -106,7 +106,7 @@ class MainActivity : Activity() {
         quickActions.addView(smallButton("Add vector") { openData() })
         quickActions.addView(smallButton("Add raster") { openData() })
         quickActions.addView(smallButton("Save project") { saveProject() })
-        sidebar.addView(quickActions)
+        sidebar.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quickActions) }, LinearLayout.LayoutParams(-1, 48))
         sidebar.addView(CheckBox(this).apply {
             text = "Show basemap"; textSize = 11f; setTextColor(0xff333333.toInt()); isChecked = true
             setOnCheckedChangeListener { _, checked -> setBasemap(if (checked) "OpenStreetMap" else "None") }
@@ -212,9 +212,9 @@ class MainActivity : Activity() {
     }
 
     private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 9.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
+        text = label; textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(0xff315f4b.toInt())
         setPadding(7, 6, 7, 6); setBackgroundResource(android.R.drawable.btn_default); setOnClickListener { action() }
-        minWidth = 76
+        minWidth = 88
         minHeight = 40
         layoutParams = LinearLayout.LayoutParams(-2, 40).apply { setMargins(3, 2, 3, 2) }
     }
