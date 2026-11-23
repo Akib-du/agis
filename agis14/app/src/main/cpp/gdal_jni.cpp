@@ -316,7 +316,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     GDALClose(png);
     std::ostringstream out;
     out.precision(12);
-    out << "{\"width\":" << outW << ",\"height\":" << outH << ",\"topLeft\":[" << lon[0] << "," << lat[0]
+    out << "{\"width\":" << outW << ",\"height\":" << outH << ",\"minValue\":" << mins[0] << ",\"maxValue\":" << maxs[0] << ",\"topLeft\":[" << lon[0] << "," << lat[0]
         << "],\"topRight\":[" << lon[1] << "," << lat[1] << "],\"bottomRight\":[" << lon[2] << "," << lat[2]
         << "],\"bottomLeft\":[" << lon[3] << "," << lat[3] << "]}";
     return env->NewStringUTF(out.str().c_str());
