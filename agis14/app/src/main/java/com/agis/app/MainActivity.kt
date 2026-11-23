@@ -366,6 +366,10 @@ class MainActivity : Activity() {
         ribbonPanel.removeAllViews()
         val tools: List<Triple<String, String, () -> Unit>> = when (tab) {
             "Map" -> listOf(
+                Triple("＋", "New Project") { newProject() },
+                Triple("↶", "Undo") { undo() },
+                Triple("↷", "Redo") { redo() },
+                Triple("▣", "Save") { saveProject() },
                 Triple("➤", "Select") { mode = "Select"; status.text = "Tap a feature to select it" },
                 Triple("✥", "Explore") { mode = null; status.text = "Explore map" },
                 Triple("＋", "Zoom In") { map?.animateCamera(CameraUpdateFactory.zoomIn()) },
