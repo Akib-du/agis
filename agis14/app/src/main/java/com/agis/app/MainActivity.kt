@@ -471,6 +471,52 @@ class MainActivity : Activity() {
         pendingVertexIndex=-1;mode=null;render();status.text="Vertex moved"
     }
 
+
+    private fun addVertexAt(point: LatLng) {
+        val feature=selectedFeatureModel()?:return
+        val g=feature.geometry
+        val polygon=g as? org.locationtech.jts.geom.Polygon
+        val line=if(polygon!=null)polygon.exteriorRing as org.locationtech.jts.geom.LineString else g as? org.locationtech.jts.geom.LineString
+        if(line==null){message("Add vertex supports LineString and Polygon boundaries");return}
+        val coords=line.coordinates.toMutableList()
+        val q=Coordinate(point.longitude,point.latitude)
+        var best=0;var distance=Double.MAX_VALUE
+        for(i in 0 until coords.size-1){
+            val d=org.locationtech.jts.geom.LineSegment(coords[i],coords[i+1]).distance(q)
+            if(d<distance){distance=d;best=i}
+        }
+        coords.add(best+1,q)
+        val factory=GeometryFactory()
+        val updatedLine=if(line is org.locationtech.jts.geom.LinearRing){
+            if(!coords.first().equals2D(coords.last()))coords.add(coords.first())
+            factory.createLinearRing(coords.toTypedArray())
+        }else factory.createLineString(coords.toTypedArray())
+        feature.geometry=if(polygon!=null)factory.createPolygon(updatedLine as org.locationtech.jts.geom.LinearRing,
+            Array(polygon.numInteriorRing){i->factory.createLinearRing(polygon.getInteriorRingN(i).coordinates)}) else updatedLine
+        mode=null;render();status.text="Vertex added"
+    }
+
+    private fun deleteVertexAt(point: LatLng) {
+        val feature=selectedFeatureModel()?:return
+        val g=feature.geometry
+        val polygon=g as? org.locationtech.jts.geom.Polygon
+        val line=if(polygon!=null)polygon.exteriorRing as org.locationtech.jts.geom.LineString else g as? org.locationtech.jts.geom.LineString
+        if(line==null){message("Delete vertex supports LineString and Polygon boundaries");return}
+        val coords=line.coordinates.toMutableList()
+        val q=Coordinate(point.longitude,point.latitude)
+        val index=coords.indices.minByOrNull{coords[it].distance(q)}?:return
+        val closed=line is org.locationtech.jts.geom.LinearRing
+        if(coords.size<if(closed)5 else 3){message("Cannot delete vertex: geometry would become invalid");return}
+        val actual=if(closed&&index==coords.lastIndex)0 else index
+        coords.removeAt(actual)
+        if(closed)coords[coords.lastIndex]=coords.first()
+        val factory=GeometryFactory()
+        val updatedLine=if(closed)factory.createLinearRing(coords.toTypedArray()) else factory.createLineString(coords.toTypedArray())
+        feature.geometry=if(polygon!=null)factory.createPolygon(updatedLine as org.locationtech.jts.geom.LinearRing,
+            Array(polygon.numInteriorRing){i->factory.createLinearRing(polygon.getInteriorRingN(i).coordinates)}) else updatedLine
+        mode=null;render();status.text="Vertex deleted"
+    }
+
     private fun scaleSelectedFeature() {
         val feature=selectedFeatureModel()
         if(feature==null){message("Select a feature on the map first");return}
@@ -595,8 +641,10 @@ class MainActivity : Activity() {
                 }
                 saveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write(GeoJson.encode(layers[active]).toByteArray()) }; status.text = "GeoJSON exported" }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
+                27 -> { val file = pendingRasterExport ?: error("No converted raster ready"); contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }; status.text = "Raster exported: ${file.name}" }
                 openCode -> importDataUri(uri)
                 gdbCode -> importGdbTree(uri)
+                exportTreeCode -> exportVectorToTree(uri)
             }
         } catch (e: Exception) {
             status.text = "File operation failed: ${e.message}"
