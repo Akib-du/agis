@@ -2274,6 +2274,35 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    private fun runRasterToolDirect(toolName: String) {
+        if (rasters.isEmpty()) { message("Load a raster dataset first"); return }
+        menu("Choose input raster • $toolName", rasters.map { it.name }) { index ->
+            val raster = rasters[index]
+            if (raster.sourcePath.isBlank() || !File(raster.sourcePath).exists()) {
+                message("Original raster source is unavailable. Re-add the source raster.")
+                return@menu
+            }
+            when (toolName) {
+                "Raster Calculator" -> rasterExpression(raster)
+                "Reclassify" -> rasterReclassifyDialog(raster)
+                "Clip Raster" -> rasterClipLayerDialog(raster)
+                "Resample Raster" -> rasterResampleDialog(raster)
+                "Band Statistics" -> Thread {
+                    val result = runCatching { PythonEngine.rasterStatistics(this, raster.sourcePath) }
+                        .getOrElse { "Statistics failed: ${it.message}" }
+                    runOnUiThread { message(result) }
+                }.start()
+                "Raster Format Conversion" -> menu("Output format", listOf("GeoTIFF", "PNG", "JPEG", "VRT")) { format ->
+                    val drivers = listOf("GTiff", "PNG", "JPEG", "VRT")
+                    val ext = listOf("tif", "png", "jpg", "vrt")[format]
+                    runRasterJob("Converted_Raster", ext) { output ->
+                        PythonEngine.rasterConvert(this, raster.sourcePath, output.absolutePath, drivers[format])
+                    }
+                }
+            }
+        }
+    }
+
     private fun geoprocessingCatalog(): List<Triple<String,String,String>> = listOf(
         Triple("Data Management", "Merge", "Combine features from two vector layers."),
         Triple("Data Management", "Append", "Append another layer's features to the active layer output."),
