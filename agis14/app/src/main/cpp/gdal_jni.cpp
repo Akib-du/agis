@@ -168,12 +168,15 @@ Java_com_agis_app_GdalEngine_nativeDrivers(JNIEnv* env, jobject) {
     return env->NewStringUTF(out.str().c_str());
 }
 
+struct AgisRampStop { double p; int r; int g; int b; };
+
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
+    const std::string customColorText = jstringValue(env, jcustomColors);
     const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
     const bool reverseRamp = (jreverse == JNI_TRUE);
     GDALAllRegister();
@@ -237,17 +240,35 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     mem->GetRasterBand(3)->SetColorInterpretation(GCI_BlueBand);
     mem->GetRasterBand(4)->SetColorInterpretation(GCI_AlphaBand);
     std::vector<unsigned char> rgba(count);
+    std::vector<AgisRampStop> customStops;
+    {
+        std::stringstream colorStream(customColorText);
+        std::string token;
+        while (std::getline(colorStream, token, ',')) {
+            if (token.size() != 6) continue;
+            try {
+                const int rgb = std::stoi(token, nullptr, 16);
+                customStops.push_back({0.0,
+                    (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255});
+            } catch (...) { /* Ignore malformed custom stop values. */ }
+        }
+        if (customStops.size() >= 2) {
+            const double denominator = static_cast<double>(customStops.size() - 1);
+            for (size_t i = 0; i < customStops.size(); ++i)
+                customStops[i].p = static_cast<double>(i) / denominator;
+        }
+    }
 
     auto palette = [&](double t, int ramp, bool reverse) -> std::array<unsigned char, 3> {
-        struct Stop { double p; int r; int g; int b; };
-        static const Stop viridis[]={{0,68,1,84},{0.25,59,82,139},{0.5,33,145,140},{0.75,94,201,98},{1,253,231,37}};
-        static const Stop terrain[]={{0,40,80,160},{0.25,30,150,190},{0.45,70,150,80},{0.65,190,170,90},{0.82,150,100,60},{1,245,245,235}};
-        static const Stop spectral[]={{0,158,1,66},{0.2,213,62,79},{0.4,244,109,67},{0.6,171,221,164},{0.8,102,194,165},{1,50,136,189}};
-        static const Stop plasma[]={{0,13,8,135},{0.25,126,3,168},{0.5,204,71,120},{0.75,248,149,64},{1,240,249,33}};
-        static const Stop jet[]={{0,0,0,128},{0.25,0,255,255},{0.5,0,255,0},{0.75,255,255,0},{1,128,0,0}};
-        static const Stop gray[]={{0,0,0,0},{1,255,255,255}};
-        const Stop* stops=gray; int n=2;
+        static const AgisRampStop viridis[]={{0,68,1,84},{0.25,59,82,139},{0.5,33,145,140},{0.75,94,201,98},{1,253,231,37}};
+        static const AgisRampStop terrain[]={{0,40,80,160},{0.25,30,150,190},{0.45,70,150,80},{0.65,190,170,90},{0.82,150,100,60},{1,245,245,235}};
+        static const AgisRampStop spectral[]={{0,158,1,66},{0.2,213,62,79},{0.4,244,109,67},{0.6,171,221,164},{0.8,102,194,165},{1,50,136,189}};
+        static const AgisRampStop plasma[]={{0,13,8,135},{0.25,126,3,168},{0.5,204,71,120},{0.75,248,149,64},{1,240,249,33}};
+        static const AgisRampStop jet[]={{0,0,0,128},{0.25,0,255,255},{0.5,0,255,0},{0.75,255,255,0},{1,128,0,0}};
+        static const AgisRampStop gray[]={{0,0,0,0},{1,255,255,255}};
+        const AgisRampStop* stops=gray; int n=2;
         if(ramp==1){stops=viridis;n=5;}else if(ramp==2){stops=terrain;n=6;}else if(ramp==3){stops=spectral;n=6;}else if(ramp==4){stops=plasma;n=5;}else if(ramp==5){stops=jet;n=5;}
+        else if(ramp==6 && customStops.size()>=2){stops=customStops.data();n=static_cast<int>(customStops.size());}
         if(reverse)t=1.0-t;t=std::max(0.0,std::min(1.0,t));int k=0;while(k<n-2&&t>stops[k+1].p)++k;
         const double f=(t-stops[k].p)/(stops[k+1].p-stops[k].p);
         return {{static_cast<unsigned char>(std::round(stops[k].r+f*(stops[k+1].r-stops[k].r))),
