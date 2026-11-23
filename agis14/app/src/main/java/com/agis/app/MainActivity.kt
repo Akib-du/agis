@@ -1230,7 +1230,7 @@ class MainActivity : Activity() {
         val ramp=spinner("COLOR RAMP",ramps,raster.colorRamp)
         val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
         panel.addView(reverse)
-        val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • \${raster.name}")
+        val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
             .setView(ScrollView(this).apply{addView(panel)}).setNegativeButton("Cancel",null)
             .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
         dialog.setOnShowListener {
@@ -1242,8 +1242,8 @@ class MainActivity : Activity() {
                     try {
                         GdalEngine.renderRaster(raster.sourcePath,raster.pngPath,newBand,newRenderer,newRamp,newReverse)
                         raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.reverseRamp=newReverse
-                        runOnUiThread { render();refresh();status.text="\${raster.name} • \${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • \${ramps[newRamp]}" }
-                    } catch(e:Exception){runOnUiThread{message("Could not apply raster symbology:\n\${e.message}")}}
+                        runOnUiThread { render();refresh();status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale")[newRenderer]} • Band $newBand • ${ramps[newRamp]}" }
+                    } catch(e:Exception){runOnUiThread{message("Could not apply raster symbology:\n${e.message}")}}
                 }.start()
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
@@ -1286,7 +1286,7 @@ class MainActivity : Activity() {
                 message("The selected vector layer has no features")
                 return@menu
             }
-            menu("Clip method • \${layer.name}", listOf(
+            menu("Clip method • ${layer.name}", listOf(
                 "Output extent of layer (rectangular crop)",
                 "Clip by polygon shape (outside becomes NoData)"
             )) { method ->
