@@ -273,3 +273,80 @@ def export_vector_geojson(geojson_text, layer_name, output_dir, output_format):
                     z.write(path, os.path.relpath(path, output_dir))
         return archive
     raise ValueError("Unknown vector export format")
+
+
+def raster_clip_bounds(input_path, output_path, min_x, min_y, max_x, max_y):
+    import rasterio
+    from rasterio.windows import from_bounds
+    from rasterio.windows import transform as window_transform
+    if float(min_x) >= float(max_x) or float(min_y) >= float(max_y):
+        raise ValueError("Bounds must satisfy minX < maxX and minY < maxY")
+    with rasterio.open(input_path) as src:
+        window = from_bounds(float(min_x), float(min_y), float(max_x), float(max_y), src.transform)
+        window = window.round_offsets().round_lengths()
+        data = src.read(window=window, boundless=False)
+        if data.size == 0:
+            raise ValueError("Clip bounds do not intersect the raster")
+        profile = src.profile.copy()
+        profile.update(width=data.shape[2], height=data.shape[1],
+                       transform=window_transform(window, src.transform),
+                       driver="GTiff", compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            dst.write(data)
+    return output_path
+
+
+def raster_to_polygon(input_path, output_path):
+    from osgeo import gdal, ogr, osr
+    src = gdal.Open(input_path, gdal.GA_ReadOnly)
+    if src is None:
+        raise RuntimeError("Cannot open input raster")
+    band = src.GetRasterBand(1)
+    driver = ogr.GetDriverByName("GPKG")
+    ds = driver.CreateDataSource(output_path)
+    srs = osr.SpatialReference()
+    projection = src.GetProjection()
+    if projection:
+        srs.ImportFromWkt(projection)
+    layer = ds.CreateLayer("raster_polygons", srs=srs, geom_type=ogr.wkbPolygon)
+    layer.CreateField(ogr.FieldDefn("value", ogr.OFTReal))
+    gdal.Polygonize(band, band.GetMaskBand(), layer, 0, [], callback=None)
+    ds = None
+    src = None
+    return output_path
+
+
+def vector_to_raster(geojson_text, output_path, pixel_size):
+    import json, os
+    from osgeo import gdal, ogr, osr
+    pixel = float(pixel_size)
+    if pixel <= 0:
+        raise ValueError("Pixel size must be greater than zero (in source CRS units)")
+    temp = output_path + ".geojson"
+    with open(temp, "w", encoding="utf-8") as f:
+        f.write(geojson_text)
+    vector = ogr.Open(temp, 0)
+    if vector is None:
+        raise RuntimeError("OGR cannot read the vector input")
+    layer = vector.GetLayer(0)
+    extent = layer.GetExtent()
+    min_x, max_x, min_y, max_y = extent
+    width = max(1, int((max_x-min_x)/pixel) + 1)
+    height = max(1, int((max_y-min_y)/pixel) + 1)
+    srs = layer.GetSpatialRef()
+    driver = gdal.GetDriverByName("GTiff")
+    raster = driver.Create(output_path, width, height, 1, gdal.GDT_Byte,
+                           options=["COMPRESS=DEFLATE"])
+    raster.SetGeoTransform((min_x, pixel, 0, max_y, 0, -pixel))
+    if srs:
+        raster.SetProjection(srs.ExportToWkt())
+    band = raster.GetRasterBand(1)
+    band.SetNoDataValue(0)
+    gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
+    raster = None
+    vector = None
+    try:
+        os.remove(temp)
+    except OSError:
+        pass
+    return output_path
