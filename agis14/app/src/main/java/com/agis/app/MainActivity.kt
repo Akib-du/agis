@@ -2180,19 +2180,96 @@ class MainActivity : Activity() {
             args.add(Expression.color(Color.parseColor(fallback)))
             return Expression("match", *args.toTypedArray())
         }
-        val numeric = values.mapNotNull { it.toDoubleOrNull() }
+        val numeric = layer.features.mapNotNull { it.attributes[field]?.toDoubleOrNull()?.takeIf { value -> value.isFinite() } }
         if (numeric.isEmpty()) return Expression.color(Color.parseColor(fallback))
         val min = numeric.minOrNull() ?: return Expression.color(Color.parseColor(fallback))
         val max = numeric.maxOrNull() ?: return Expression.color(Color.parseColor(fallback))
         if (max <= min) return Expression.color(Color.parseColor(rampColors.last()))
-        val classCount = sym.classCount.coerceIn(2, 12)
-        val args = mutableListOf<Expression>(Expression.get(field), Expression.color(Color.parseColor(rampColors.first())))
-        for (i in 1 until classCount) {
-            args.add(Expression.literal(min + (max - min) * i / classCount))
-            val colorIndex = (i.toFloat() / (classCount - 1).toFloat() * (rampColors.size - 1)).toInt()
-            args.add(Expression.color(Color.parseColor(rampColors[colorIndex.coerceIn(rampColors.indices)])))
+        val breaks = vectorClassificationBreaks(numeric, sym.classCount, sym.classificationMethod, sym.manualBreaks)
+        val args = mutableListOf<Expression>(Expression.color(Color.parseColor(rampColors.first())))
+        breaks.forEachIndexed { index, threshold ->
+            val classPosition = (index + 1).toFloat() / (breaks.size + 1).toFloat()
+            val colorIndex = (classPosition * (rampColors.size - 1)).toInt().coerceIn(rampColors.indices)
+            args.add(Expression.literal(threshold))
+            args.add(Expression.color(Color.parseColor(rampColors[colorIndex])))
         }
-        return Expression("step", Expression("to-number", Expression.get(field)), *args.drop(1).toTypedArray())
+        return Expression("step", Expression("to-number", Expression.get(field)), *args.toTypedArray())
+    }
+
+    private fun vectorClassificationBreaks(
+        values: List<Double>,
+        requestedClasses: Int,
+        method: String,
+        manualBreakText: String
+    ): List<Double> {
+        val sorted = values.filter { it.isFinite() }.sorted()
+        if (sorted.size < 2 || sorted.first() >= sorted.last()) return emptyList()
+        val classes = requestedClasses.coerceIn(2, 20)
+        val min = sorted.first()
+        val max = sorted.last()
+        return when (method) {
+            "Quantile" -> (1 until classes).map { classIndex ->
+                val position = classIndex.toDouble() * (sorted.size - 1) / classes
+                val lower = position.toInt().coerceIn(0, sorted.lastIndex)
+                val upper = (lower + 1).coerceAtMost(sorted.lastIndex)
+                sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower)
+            }.distinct().sorted()
+            "Natural Breaks (Jenks)" -> jenksBreaks(sorted, classes)
+            "Standard Deviation" -> {
+                val mean = sorted.average()
+                val variance = sorted.sumOf { value -> (value - mean).pow(2) } / sorted.size.toDouble()
+                val standardDeviation = kotlin.math.sqrt(variance)
+                (1 until classes).map { index -> mean + (index - classes / 2.0) * standardDeviation }
+                    .distinct().sorted()
+            }
+            "Manual Interval" -> manualBreakText.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                .filter { it.isFinite() && it > min && it < max }.distinct().sorted()
+            else -> (1 until classes).map { index -> min + (max - min) * index / classes }
+        }
+    }
+
+    private fun jenksBreaks(sortedValues: List<Double>, requestedClasses: Int): List<Double> {
+        // Cap the dynamic-programming input to keep large vector layers responsive.
+        val sorted = if (sortedValues.size <= 512) sortedValues else
+            List(512) { index -> sortedValues[(index.toLong() * (sortedValues.lastIndex) / 511L).toInt()] }
+        val n = sorted.size
+        val k = requestedClasses.coerceIn(2, n)
+        val lower = Array(n + 1) { IntArray(k + 1) }
+        val variance = Array(n + 1) { DoubleArray(k + 1) { Double.POSITIVE_INFINITY } }
+        for (classes in 1..k) {
+            lower[1][classes] = 1
+            variance[1][classes] = 0.0
+        }
+        for (length in 2..n) {
+            var sum = 0.0
+            var sumSquares = 0.0
+            for (window in 1..length) {
+                val start = length - window + 1
+                val value = sorted[start - 1]
+                sum += value
+                sumSquares += value * value
+                val withinClassVariance = sumSquares - sum * sum / window.toDouble()
+                if (start > 1) {
+                    for (classIndex in 2..k) {
+                        val candidate = withinClassVariance + variance[start - 1][classIndex - 1]
+                        if (candidate < variance[length][classIndex]) {
+                            lower[length][classIndex] = start
+                            variance[length][classIndex] = candidate
+                        }
+                    }
+                }
+            }
+            lower[length][1] = 1
+            variance[length][1] = sumSquares - sum * sum / length.toDouble()
+        }
+        val breaks = mutableListOf<Double>()
+        var cursor = n
+        for (classIndex in k downTo 2) {
+            val start = lower[cursor][classIndex].coerceIn(1, cursor)
+            if (start > 1) breaks.add(sorted[start - 2])
+            cursor = (start - 1).coerceAtLeast(1)
+        }
+        return breaks.distinct().sorted()
     }
 
     private fun vectorRampColors(index: Int, customColors: List<String> = emptyList()): List<String> = when (index) {
@@ -2408,9 +2485,37 @@ class MainActivity : Activity() {
         val fields = layer.features.flatMap { it.attributes.keys }.distinct().ifEmpty { listOf("(No attributes)") }
         val field = spinner(if (sym.renderer == 2) "Value field (numeric)" else "Value field", fields,
             fields.indexOf(sym.attributeField).coerceAtLeast(0))
-        val classOptions = listOf("3", "5", "7", "9", "12")
-        val classes = spinner("Classes", classOptions, classOptions.indexOf(sym.classCount.toString()).coerceAtLeast(0))
-        classes.isEnabled = sym.renderer == 2
+        val classificationMethods = listOf("Equal Interval", "Quantile", "Natural Breaks (Jenks)", "Standard Deviation", "Manual Interval")
+        val classificationMethod = spinner("Classification method", classificationMethods,
+            classificationMethods.indexOf(sym.classificationMethod).coerceAtLeast(0))
+        heading("Number of classes (2–20)")
+        val classCountInput = EditText(this).apply {
+            setText(sym.classCount.toString()); hint = "Enter class count"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true); textSize = 14f; setTextColor(uiText)
+            setPadding(dp(8), dp(5), dp(8), dp(5)); setBackgroundColor(0xff304354.toInt())
+        }
+        panel.addView(classCountInput, LinearLayout.LayoutParams(-1, dp(44)))
+        heading("Manual class breaks • comma-separated")
+        val manualBreaksInput = EditText(this).apply {
+            setText(sym.manualBreaks); hint = "Example: 10, 25, 50, 100"
+            setSingleLine(true); textSize = 13f; setTextColor(uiText)
+            setPadding(dp(8), dp(5), dp(8), dp(5)); setBackgroundColor(0xff304354.toInt())
+        }
+        panel.addView(manualBreaksInput, LinearLayout.LayoutParams(-1, dp(44)))
+        fun updateClassificationControls() {
+            val graduated = renderer.selectedItemPosition == 2
+            classificationMethod.isEnabled = graduated
+            classCountInput.isEnabled = graduated
+            manualBreaksInput.isEnabled = graduated && classificationMethod.selectedItemPosition == 4
+        }
+        updateClassificationControls()
+        classificationMethod.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                manualBreaksInput.isEnabled = renderer.selectedItemPosition == 2 && position == 4
+            }
+        }
         val ramps = listOf("Spectral", "Viridis", "Terrain", "Plasma", "RdYlBu", "Custom…")
         var customRampColors = sym.customColorRamp.toList()
         val ramp = spinner("Color scheme", ramps, sym.colorRamp)
@@ -2458,7 +2563,7 @@ class MainActivity : Activity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 field.isEnabled = position != 0
                 ramp.isEnabled = position != 0
-                classes.isEnabled = position == 2
+                updateClassificationControls()
             }
         }
         val dialog = AlertDialog.Builder(this).setTitle("Symbology  /  ${layer.name}")
@@ -2467,11 +2572,44 @@ class MainActivity : Activity() {
             .setPositiveButton("Apply", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val chosenRenderer = renderer.selectedItemPosition
+                val chosenField = if (chosenRenderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
+                val enteredClassCount = classCountInput.text.toString().trim().toIntOrNull()
+                val chosenMethod = classificationMethod.selectedItem.toString()
+                val enteredManualBreaks = manualBreaksInput.text.toString().trim()
+                if (chosenRenderer == 2) {
+                    if (enteredClassCount == null || enteredClassCount !in 2..20) {
+                        message("Enter a class number between 2 and 20.")
+                        return@setOnClickListener
+                    }
+                    val numericValues = layer.features.mapNotNull { it.attributes[chosenField]?.toDoubleOrNull()?.takeIf { value -> value.isFinite() } }
+                    if (numericValues.size < 2 || numericValues.minOrNull() == numericValues.maxOrNull()) {
+                        message("Graduated Colors requires at least two different numeric values in the selected field.")
+                        return@setOnClickListener
+                    }
+                    if (chosenMethod == "Manual Interval") {
+                        val tokens = enteredManualBreaks.split(",").map { it.trim() }
+                        val parsed = tokens.map { it.toDoubleOrNull() }
+                        val breaks = parsed.filterNotNull()
+                        val minValue = numericValues.minOrNull()!!
+                        val maxValue = numericValues.maxOrNull()!!
+                        if (tokens.size != enteredClassCount - 1 || parsed.any { it == null } ||
+                            breaks.size != enteredClassCount - 1 || breaks != breaks.sorted() ||
+                            breaks.distinct().size != breaks.size || breaks.any { it <= minValue || it >= maxValue }) {
+                            message("Enter exactly ${enteredClassCount - 1} increasing break values, each between the field minimum and maximum.")
+                            return@setOnClickListener
+                        }
+                    }
+                }
                 pushUndo()
-                sym.renderer = renderer.selectedItemPosition
-                sym.attributeField = if (sym.renderer == 0 || fields.firstOrNull() == "(No attributes)") "" else field.selectedItem.toString()
+                sym.renderer = chosenRenderer
+                sym.attributeField = chosenField
                 sym.colorRamp = ramp.selectedItemPosition
-                sym.classCount = classes.selectedItem.toString().toIntOrNull() ?: 5
+                if (chosenRenderer == 2) {
+                    sym.classCount = enteredClassCount ?: sym.classCount
+                    sym.classificationMethod = chosenMethod
+                    sym.manualBreaks = enteredManualBreaks
+                }
                 sym.customColorRamp = customRampColors
                 val color = palette[baseColor.selectedItemPosition]
                 if (isPoint) sym.pointColor = color else if (isPolygon) sym.fillColor = color else sym.lineColor = color
@@ -2486,6 +2624,7 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 pushUndo()
                 sym.renderer = 0; sym.attributeField = ""; sym.colorRamp = 0; sym.classCount = 5
+                sym.classificationMethod = "Equal Interval"; sym.manualBreaks = ""
                 sym.fillColor = "#70A7D8"; sym.lineColor = "#1769AA"; sym.pointColor = "#D65B48"
                 sym.outlineColor = "#233746"; sym.opacity = 0.32f; sym.lineWidth = 2.5f; sym.pointSize = 5f
                 dialog.dismiss(); render(); refresh()

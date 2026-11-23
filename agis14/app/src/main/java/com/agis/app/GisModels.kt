@@ -13,6 +13,7 @@ data class GisLayer(val id:String=UUID.randomUUID().toString(), var name:String,
 
 data class GisVectorStyle(
     var renderer:Int=0, var attributeField:String="", var colorRamp:Int=0, var classCount:Int=5,
+    var classificationMethod:String="Equal Interval", var manualBreaks:String="",
     var fillColor:String="#70A7D8", var lineColor:String="#1769AA", var pointColor:String="#D65B48",
     var outlineColor:String="#233746", var opacity:Float=0.32f, var lineWidth:Float=2.5f, var pointSize:Float=5f,
     var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),

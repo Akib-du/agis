@@ -20,6 +20,9 @@ object GisProject {
                     .put("renderer", layer.symbology.renderer)
                     .put("attributeField", layer.symbology.attributeField)
                     .put("colorRamp", layer.symbology.colorRamp)
+                    .put("classCount", layer.symbology.classCount)
+                    .put("classificationMethod", layer.symbology.classificationMethod)
+                    .put("manualBreaks", layer.symbology.manualBreaks)
                     .put("fillColor", layer.symbology.fillColor)
                     .put("lineColor", layer.symbology.lineColor)
                     .put("pointColor", layer.symbology.pointColor)
@@ -59,6 +62,11 @@ object GisProject {
             layer.symbology.renderer = style.optInt("renderer", 0).coerceIn(0, 2)
             layer.symbology.attributeField = style.optString("attributeField", "")
             layer.symbology.colorRamp = style.optInt("colorRamp", 0).coerceIn(0, 5)
+            layer.symbology.classCount = style.optInt("classCount", 5).coerceIn(2, 20)
+            layer.symbology.classificationMethod = style.optString("classificationMethod", "Equal Interval")
+                .takeIf { it in listOf("Equal Interval", "Quantile", "Natural Breaks (Jenks)", "Standard Deviation", "Manual Interval") }
+                ?: "Equal Interval"
+            layer.symbology.manualBreaks = style.optString("manualBreaks", "")
             style.optJSONArray("customColorRamp")?.let { colors ->
                 val saved = (0 until colors.length()).map { colors.optString(it) }
                     .filter { it.matches(Regex("#[0-9A-Fa-f]{6}")) }
