@@ -1017,7 +1017,7 @@ class MainActivity : Activity() {
 
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
         "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
-        "Band statistics", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
+        "Band statistics", "Clip raster by map-coordinate bounds", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)"
     )) { choice ->
         if (rasters.isEmpty()) { message("Load a raster dataset first"); return@menu }
         menu("Choose input raster", rasters.map { it.name }) { index ->
@@ -1028,13 +1028,59 @@ class MainActivity : Activity() {
                 1 -> rasterReprojectDialog(raster)
                 2 -> rasterResampleDialog(raster)
                 3 -> Thread { val result = runCatching { PythonEngine.rasterStatistics(this, raster.sourcePath) }.getOrElse { "Statistics failed: ${it.message}" }; runOnUiThread { message(result) } }.start()
-                4 -> menu("Output format", listOf("GeoTIFF", "PNG", "JPEG", "VRT")) { format ->
+                4 -> rasterClipDialog(raster)
+                5 -> menu("Output format", listOf("GeoTIFF", "PNG", "JPEG", "VRT")) { format ->
                     val drivers = listOf("GTiff", "PNG", "JPEG", "VRT")
                     val ext = listOf("tif", "png", "jpg", "vrt")[format]
                     runRasterJob("Converted_Raster", ext) { output -> PythonEngine.rasterConvert(this, raster.sourcePath, output.absolutePath, drivers[format]) }
                 }
             }
         }
+    }
+
+
+    private fun rasterClipDialog(raster: GisRasterLayer) {
+        val fields = listOf("Min X", "Min Y", "Max X", "Max Y").map { label ->
+            EditText(this).apply { hint = label; inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED }
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(14, 5, 14, 5) }
+        fields.forEach { panel.addView(it) }
+        AlertDialog.Builder(this).setTitle("Clip raster by bounds")
+            .setMessage("Enter bounds in the input raster CRS")
+            .setView(panel).setPositiveButton("Clip") { _, _ ->
+                val bounds = runCatching { fields.map { it.text.toString().toDouble() } }.getOrNull()
+                if (bounds == null) { message("Enter all four numeric bounds"); return@setPositiveButton }
+                runRasterJob("Raster_Clip", "tif") { output ->
+                    PythonEngine.rasterClip(this, raster.sourcePath, output.absolutePath, bounds)
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun rasterToPolygonTool() {
+        if (rasters.isEmpty()) { message("Load a raster first"); return }
+        menu("Raster to Polygon • choose raster", rasters.map { it.name }) { index ->
+            val raster = rasters[index]
+            val output = File(cacheDir, "raster_polygon_${System.currentTimeMillis()}.gpkg")
+            Thread {
+                val result = runCatching { PythonEngine.rasterToPolygon(this, raster.sourcePath, output.absolutePath); output }
+                runOnUiThread { result.onSuccess { importOgrDataset(it.absolutePath, it.name) }.onFailure { message("Raster-to-polygon failed:\n${it.message}") } }
+            }.start()
+        }
+    }
+
+    private fun vectorToRasterTool() {
+        if (layers.isEmpty()) { message("Load a vector layer first"); return }
+        val pixel = EditText(this).apply { setText("0.001"); inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL }
+        AlertDialog.Builder(this).setTitle("Vector to Raster")
+            .setMessage("Pixel size in the vector CRS units (active layer is EPSG:4326 unless otherwise stated)")
+            .setView(pixel).setPositiveButton("Rasterize") { _, _ ->
+                val size = runCatching { pixel.text.toString().toDouble() }.getOrNull()
+                if (size == null || size <= 0) { message("Enter a positive pixel size"); return@setPositiveButton }
+                val json = GeoJson.encode(layers[active])
+                runRasterJob("Vector_Rasterized", "tif") { output ->
+                    PythonEngine.vectorToRaster(this, json, output.absolutePath, size)
+                }
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun rasterExpression(raster: GisRasterLayer) {
@@ -1089,7 +1135,8 @@ class MainActivity : Activity() {
 
     private fun conversionToolbox() = menu("Conversion Toolbox", listOf(
         "Vector → Shapefile (ZIP)", "Vector → FileGDB feature class (ZIP)",
-        "Vector → GeoJSON", "Vector → KML", "Raster format conversion"
+        "Vector → GeoJSON", "Vector → KML", "Raster format conversion",
+        "Raster → Polygon (GeoPackage)", "Vector → Raster (GeoTIFF)"
     )) {
         when (it) {
             0 -> exportVector("Shapefile")
@@ -1097,6 +1144,8 @@ class MainActivity : Activity() {
             2 -> saveGeoJson()
             3 -> saveKml()
             4 -> rasterToolbox()
+            5 -> rasterToPolygonTool()
+            6 -> vectorToRasterTool()
         }
     }
 
