@@ -19,7 +19,7 @@ object GdalEngine {
     external fun nativeDrivers(): String
     external fun nativeVectorLayers(path: String): String
     external fun nativeReadVector(path: String, layerName: String): String
-    external fun nativeRenderRaster(path: String, outputPngPath: String, band: Int, renderer: Int, ramp: Int, reverse: Boolean)
+    external fun nativeRenderRaster(path: String, outputPngPath: String, band: Int, renderer: Int, ramp: Int, reverse: Boolean): String
 
     /** Copy GDAL/PROJ resource databases from APK assets into writable app storage. */
     fun initialize(context: Context) {
