@@ -1637,19 +1637,77 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Attribute table", "Layer Properties", "Clear Selection", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
+    private fun layerMenu() = menu(layers[active].name, listOf("Symbology", "Labeling • Add / Edit", "Attribute table", "Layer Properties", "Clear Selection", "Rename", "Export GeoJSON", "Export Shapefile (.zip)", "Zoom to layer", "Create feature", "Remove layer")) {
         when (it) {
             0 -> showVectorSymbology(layers[active])
-            1 -> showTable()
-            2 -> showVectorProperties(layers[active])
-            3 -> clearFeatureSelection()
-            4 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
-            5 -> saveGeoJson()
-            6 -> exportVectorAs("Shapefile")
-            7 -> zoomLayer()
-            8 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
-            9 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
+            1 -> showLabelingEditor(layers[active])
+            2 -> showTable()
+            3 -> showVectorProperties(layers[active])
+            4 -> clearFeatureSelection()
+            5 -> { val input = EditText(this).apply { setText(layers[active].name) }; AlertDialog.Builder(this).setTitle("Rename layer").setView(input).setPositiveButton("Save") { _, _ -> layers[active].name = input.text.toString(); refresh() }.show() }
+            6 -> saveGeoJson()
+            7 -> exportVectorAs("Shapefile")
+            8 -> zoomLayer()
+            9 -> beginSketch(when (layers[active].geometryType) { "Point", "MultiPoint" -> "Point"; "Polygon" -> "Polygon"; else -> "Line" })
+            10 -> { layers.removeAt(active); active = (active - 1).coerceAtLeast(0); selectedLayer = -1; selectedFeature = -1; render(); refresh() }
         }
+    }
+
+    private fun showLabelingEditor(layer: GisLayer) {
+        val style = layer.symbology
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
+        if (fields.isEmpty()) { message("This layer has no attribute fields to use as labels."); return }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
+        val enabled = CheckBox(this).apply { text = "Enable labels"; isChecked = style.labelsEnabled; setTextColor(uiText) }
+        panel.addView(enabled)
+        panel.addView(TextView(this).apply { text = "Label field"; setTextColor(uiText); textSize = 12f })
+        val field = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, fields)
+            setSelection(fields.indexOf(style.labelField).coerceAtLeast(0))
+        }
+        panel.addView(field, LinearLayout.LayoutParams(-1, dp(44)))
+        panel.addView(TextView(this).apply { text = "Font size"; setTextColor(uiText); textSize = 12f })
+        val size = SeekBar(this).apply { max = 28; progress = (style.labelSize - 8f).toInt().coerceIn(1, 28) }
+        panel.addView(size)
+        val palette = listOf("#202020", "#FFFFFF", "#D32F2F", "#1565C0", "#2E7D32", "#6A1B9A", "#F57C00")
+        panel.addView(TextView(this).apply { text = "Text color"; setTextColor(uiText); textSize = 12f })
+        val textColor = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, palette)
+            setSelection(palette.indexOf(style.labelColor).coerceAtLeast(0))
+        }
+        panel.addView(textColor, LinearLayout.LayoutParams(-1, dp(44)))
+        panel.addView(TextView(this).apply { text = "Halo / outline color"; setTextColor(uiText); textSize = 12f })
+        val haloColor = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, palette)
+            setSelection(palette.indexOf(style.labelHaloColor).coerceAtLeast(0))
+        }
+        panel.addView(haloColor, LinearLayout.LayoutParams(-1, dp(44)))
+        val halo = CheckBox(this).apply { text = "White label halo"; isChecked = style.labelHaloColor.equals("#FFFFFF", true); setTextColor(uiText) }
+        panel.addView(halo)
+        AlertDialog.Builder(this).setTitle("Labeling • ${layer.name}")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton(if (style.labelsEnabled) "Remove labels" else "Reset", null)
+            .setPositiveButton("Apply", null).create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        style.labelsEnabled = enabled.isChecked
+                        style.labelField = field.selectedItem.toString()
+                        style.labelSize = 8f + size.progress
+                        style.labelColor = palette[textColor.selectedItemPosition]
+                        style.labelHaloColor = if (halo.isChecked) "#FFFFFF" else palette[haloColor.selectedItemPosition]
+                        style.labelHaloWidth = 1.5f
+                        render(); refresh()
+                        status.text = if (style.labelsEnabled) "Labels enabled • ${layer.name}" else "Labels disabled • ${layer.name}"
+                        dialog.dismiss()
+                    }
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                        style.labelsEnabled = false
+                        render(); refresh(); dialog.dismiss()
+                    }
+                }
+                dialog.show()
+            }
     }
 
     private fun clearFeatureSelection() {
