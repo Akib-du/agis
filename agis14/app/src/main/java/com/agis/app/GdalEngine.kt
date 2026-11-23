@@ -20,6 +20,8 @@ object GdalEngine {
     external fun nativeVectorLayers(path: String): String
     external fun nativeReadVector(path: String, layerName: String): String
     external fun nativeRenderRaster(path: String, outputPngPath: String): String
+    external fun nativeConvertVector(inputPath: String, outputPath: String, driverName: String, layerName: String): String
+    external fun nativeRasterTool(inputPath: String, outputPath: String, operation: String, parameters: String): String
 
     /** Copy GDAL/PROJ resource databases from APK assets into writable app storage. */
     fun initialize(context: Context) {
@@ -56,6 +58,14 @@ object GdalEngine {
     fun readVector(path: String, layerName: String = ""): String {
         check(available) { "GDAL native engine is unavailable: ${loadError ?: "unknown error"}" }
         return nativeReadVector(path, layerName).also { check(!it.startsWith("ERROR:")) { it } }
+    }
+    fun convertVector(inputPath: String, outputPath: String, driverName: String, layerName: String): String {
+        check(available) { status() }
+        return nativeConvertVector(inputPath, outputPath, driverName, layerName).also { check(!it.startsWith("ERROR:")) { it } }
+    }
+    fun rasterTool(inputPath: String, outputPath: String, operation: String, parameters: String): String {
+        check(available) { status() }
+        return nativeRasterTool(inputPath, outputPath, operation, parameters).also { check(!it.startsWith("ERROR:")) { it } }
     }
     fun renderRaster(path: String, outputPngPath: String): String {
         check(available) { "GDAL native engine is unavailable: ${loadError ?: "unknown error"}" }
