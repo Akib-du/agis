@@ -644,7 +644,8 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     val zone=(((centerLon+180.0)/6.0).toInt()+1).coerceIn(1,60)
                     val corners=listOf(utmForward(minLon,minLat,zone),utmForward(minLon,maxLat,zone),utmForward(maxLon,minLat,zone),utmForward(maxLon,maxLat,zone))
                     val minE=corners.minOf{it.first}; val maxE=corners.maxOf{it.first}; val minN=corners.minOf{it.second}; val maxN=corners.maxOf{it.second}
-                    val step=if(interval<100.0)1000.0 else interval
+                    val requestedStep = frame.gridInterval.toDouble()
+                    val step = if (requestedStep <= 0.0) niceStep(maxOf(maxE - minE, maxN - minN)).coerceAtLeast(100.0) else if (requestedStep < 100.0) 1000.0 else requestedStep
                     var e=ceil(minE/step)*step; var guard=0
                     while(e<=maxE+step*1e-8 && guard++<300){
                         val path=Path()
@@ -689,7 +690,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
             val tick = frame.tickLength
             var longitude = ceil(minLon / lonInterval - 1e-9) * lonInterval
             var guard = 0
-            while (longitude <= maxLon + interval * 1e-8 && guard++ < 500) {
+            while (longitude <= maxLon + lonInterval * 1e-8 && guard++ < 500) {
                 val x = sx(longitude)
                 if (frame.gridLines) c.drawLine(x, top, x, top + height, gridPaint)
                 if (frame.gridTicks) {
@@ -705,7 +706,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
             }
             var latitude = ceil(minLat / latInterval - 1e-9) * latInterval
             guard = 0
-            while (latitude <= maxLat + interval * 1e-8 && guard++ < 500) {
+            while (latitude <= maxLat + latInterval * 1e-8 && guard++ < 500) {
                 val y = sy(latitude)
                 if (frame.gridLines) c.drawLine(left, y, left + width, y, gridPaint)
                 if (frame.gridTicks) {
