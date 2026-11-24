@@ -47,8 +47,9 @@ object RasterTileServer {
 
     fun register(context: Context, raster: GisRasterLayer): String {
         start(context)
+        // Bump renderer cache revision so old bilinear/soft tiles are never reused.
         val revision = listOf(
-            raster.pngPath.hashCode(), raster.renderer, raster.band, raster.redBand,
+            "nearest-pixel-v2", raster.pngPath.hashCode(), raster.renderer, raster.band, raster.redBand,
             raster.greenBand, raster.blueBand, raster.colorRamp, raster.reverseRamp,
             raster.classCount, raster.customColorRamp.joinToString()
         ).joinToString("_").hashCode().toUInt().toString(16)
