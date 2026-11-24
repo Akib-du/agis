@@ -36,7 +36,6 @@ class LayoutActivity : Activity() {
             tools.addView(toolButton("+ " + type) { addItem(type) })
         }
         tools.addView(toolButton("Page Setup") { configurePageSetup() })
-        tools.addView(toolButton("Page Setup") { configurePage() })
         tools.addView(toolButton("Grid / Coordinates") { configureGrid() })
         tools.addView(toolButton("Element Properties") { editSelected() })
         tools.addView(toolButton("Delete") { deleteSelected() })
@@ -223,44 +222,6 @@ class LayoutActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun configurePage() {
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 8, 18, 4) }
-        fun addLabel(text: String) { panel.addView(TextView(this).apply { this.text = text; textSize = 13f; setPadding(0, 8, 0, 2) }) }
-        addLabel("Paper size")
-        val sizes = listOf("A4", "A3", "A2", "Letter", "Legal", "Custom")
-        val sizeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, sizes)
-            setSelection(sizes.indexOf(page.paperSize).coerceAtLeast(0))
-        }
-        panel.addView(sizeSpinner, LinearLayout.LayoutParams(-1, 44))
-        addLabel("Orientation")
-        val orientation = Spinner(this).apply {
-            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Landscape", "Portrait"))
-            setSelection(if (page.isPortrait) 1 else 0)
-        }
-        panel.addView(orientation, LinearLayout.LayoutParams(-1, 44))
-        addLabel("Page background")
-        val background = Spinner(this).apply {
-            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, listOf("White", "Off-white"))
-            setSelection(if (page.offWhiteBackground) 1 else 0)
-        }
-        panel.addView(background, LinearLayout.LayoutParams(-1, 44))
-        val margin = EditText(this).apply { setSingleLine(true); hint = "Page margin (layout units)"; setText(page.margin.toInt().toString()) }
-        addLabel("Page margin")
-        panel.addView(margin, LinearLayout.LayoutParams(-1, 48))
-        AlertDialog.Builder(this).setTitle("Page and Print Setup")
-            .setView(ScrollView(this).apply { addView(panel) })
-            .setPositiveButton("Apply") { _, _ ->
-                val oldW = page.pageWidth; val oldH = page.pageHeight
-                page.paperSize = sizeSpinner.selectedItem.toString()
-                page.isPortrait = orientation.selectedItemPosition == 1
-                page.offWhiteBackground = background.selectedItemPosition == 1
-                page.margin = margin.text.toString().toFloatOrNull()?.coerceIn(0f, 80f) ?: page.margin
-                page.applyPageSize(items, oldW, oldH)
-                page.invalidate()
-            }.setNegativeButton("Cancel", null).show()
-    }
-
     private fun enableCoordinateLabels() {
         var frame = items.firstOrNull { it.type == "Map Frame" }
         if (frame == null) {
@@ -428,15 +389,6 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
         canvas.drawRect(1f, 1f, pageWidth - 1f, pageHeight - 1f, border)
         drawPageGuides(canvas)
         items.forEach { drawItem(canvas, it) }
-        if (margin > 0f) {
-            val guide = Paint(3).apply {
-                color = 0xff9aa8b4.toInt()
-                style = Paint.Style.STROKE
-                strokeWidth = 1f
-                pathEffect = android.graphics.DashPathEffect(floatArrayOf(5f, 5f), 0f)
-            }
-            canvas.drawRect(margin, margin, pageWidth - margin, pageHeight - margin, guide)
-        }
         selectedItem?.let {
             val p = Paint(3).apply { color = 0xff1689df.toInt(); style = Paint.Style.STROKE; strokeWidth = 2.5f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(7f, 5f), 0f) }
             canvas.drawRect(it.x, it.y, it.x + it.w, it.y + it.h, p)
