@@ -1455,10 +1455,36 @@ class MainActivity : Activity() {
 
     private fun polygonGeoJson(points:List<LatLng>):org.json.JSONObject {
         require(points.size>=3) { "A polygon needs at least three vertices." }
+        // Remove adjacent duplicate taps and a duplicated closing point before building GeoJSON.
+        val clean=mutableListOf<LatLng>()
+        points.forEach { p ->
+            val previous=clean.lastOrNull()
+            if(previous==null || kotlin.math.abs(previous.latitude-p.latitude)>1e-9 ||
+                kotlin.math.abs(previous.longitude-p.longitude)>1e-9) clean.add(p)
+        }
+        if(clean.size>1 && kotlin.math.abs(clean.first().latitude-clean.last().latitude)<=1e-9 &&
+            kotlin.math.abs(clean.first().longitude-clean.last().longitude)<=1e-9) clean.removeAt(clean.lastIndex)
+        require(clean.distinctBy { String.format(Locale.US,"%.8f,%.8f",it.longitude,it.latitude) }.size>=3) {
+            "AOI needs at least three distinct vertices. Remove repeated points and draw the polygon again."
+        }
+        // Check polygon topology with JTS so self-crossing/zero-area rings never reach the STAC API.
+        val coords=clean.map { Coordinate(it.longitude,it.latitude) }.toMutableList()
+        coords.add(coords.first().copy())
+        val factory=GeometryFactory()
+        val polygon=factory.createPolygon(factory.createLinearRing(coords.toTypedArray()))
+        val validity=org.locationtech.jts.operation.valid.IsValidOp(polygon)
+        require(validity.isValid && polygon.area>1e-12) {
+            "Invalid AOI polygon: ${validity.validationError?.message ?: "polygon has zero area"}. Draw a simple polygon without crossing or overlapping edges."
+        }
+        // GeoJSON right-hand rule: counter-clockwise exterior ring.
+        val signedArea=(0 until coords.size-1).sumOf { i ->
+            coords[i].x*coords[i+1].y-coords[i+1].x*coords[i].y
+        }
+        val ordered=if(signedArea<0) clean.reversed() else clean
         val ring=org.json.JSONArray()
-        points.forEach { ring.put(org.json.JSONArray().put(it.longitude).put(it.latitude)) }
-        val p=points.first(); val q=points.last()
-        if(p.latitude!=q.latitude || p.longitude!=q.longitude) ring.put(org.json.JSONArray().put(p.longitude).put(p.latitude))
+        ordered.forEach { ring.put(org.json.JSONArray().put(it.longitude).put(it.latitude)) }
+        val first=ordered.first()
+        ring.put(org.json.JSONArray().put(first.longitude).put(first.latitude))
         return org.json.JSONObject().put("type","Polygon").put("coordinates",org.json.JSONArray().put(ring))
     }
 
@@ -1580,18 +1606,33 @@ class MainActivity : Activity() {
                 val assets=scene.optJSONObject("assets") ?: error("Scene assets are missing.")
                 val dir=File(getExternalFilesDir(null),"SatelliteImagery/"+id).apply { mkdirs() }
                 val files=mutableListOf<Pair<File,String>>()
-                bands.forEach { band ->
+                bands.forEachIndexed { bandIndex, band ->
                     val asset=assets.optJSONObject(band) ?: error("Band "+band+" is unavailable in this scene.")
                     val rawHref=asset.optString("href","")
                     require(rawHref.startsWith("https://")) { "No HTTPS URL for band "+band }
+                    showToolProgress("Preparing band ${bandIndex+1}/${bands.size}: $band")
                     val href=resolveSatelliteAssetUrl(rawHref)
                     val out=File(dir,id+"_"+band+".tif")
                     val c=URL(href).openConnection() as HttpURLConnection
                     c.connectTimeout=30000; c.readTimeout=300000
-                    if(c.responseCode !in 200..299) error("HTTP "+c.responseCode+" while downloading "+band)
+                    if(c.responseCode !in 200..299) error("HTTP ${c.responseCode} while downloading "+band)
+                    val expected=c.contentLengthLong
+                    var lastUi=0L
                     c.inputStream.use { input -> out.outputStream().use { output ->
                         val buf=ByteArray(128*1024); var total=0L
-                        while(true) { val n=input.read(buf); if(n<0) break; total+=n; if(total>2L*1024*1024*1024) error("Band exceeds 2 GB limit"); output.write(buf,0,n) }
+                        while(true) {
+                            val n=input.read(buf); if(n<0) break
+                            total+=n
+                            if(total>2L*1024*1024*1024) error("Band exceeds 2 GB limit")
+                            output.write(buf,0,n)
+                            if(total-lastUi>=1024L*1024L) {
+                                lastUi=total
+                                val mb=total/1048576.0
+                                val label=if(expected>0) "Band ${bandIndex+1}/${bands.size} • $band • %.1f / %.1f MB (%d%%)".format(Locale.US,mb,expected/1048576.0,(total*100/expected).coerceIn(0,100))
+                                    else "Band ${bandIndex+1}/${bands.size} • $band • %.1f MB downloaded".format(Locale.US,mb)
+                                showToolProgress(label)
+                            }
+                        }
                     } }
                     c.disconnect()
                     val sig=ByteArray(4); val n=out.inputStream().use { it.read(sig) }
@@ -2797,62 +2838,75 @@ class MainActivity : Activity() {
     }
 
     private fun showColorPalettePicker(currentColor: String, onPick: (String) -> Unit) {
-        val colors = listOf(
-            "#FFFFFF", "#F5F5F5", "#D9D9D9", "#A6A6A6", "#737373", "#404040",
-            "#000000", "#FCE4D6", "#F4B183", "#ED7D31", "#C65911", "#843C0C",
-            "#FFF2CC", "#FFE699", "#FFD966", "#FFC000", "#BF9000", "#7F6000",
-            "#E2F0D9", "#C6E0B4", "#A9D18E", "#70AD47", "#548235", "#375623",
-            "#DDEBF7", "#BDD7EE", "#9BC2E6", "#5B9BD5", "#2F75B5", "#1F4E78",
-            "#D9EAD3", "#A9D18E", "#70AD47", "#00B050", "#008000", "#006100",
-            "#DDEBF7", "#9DC3E6", "#00B0F0", "#0070C0", "#005B9A", "#002060",
-            "#E4DFEC", "#CCC1DA", "#B4A7D6", "#8064A2", "#7030A0", "#351C75",
-            "#F4CCCC", "#EA9999", "#E06666", "#CC0000", "#990000", "#660000",
-            "#FCE4D6", "#F4B6C2", "#E6B8AF", "#D5A6BD", "#C27BA0", "#A64D79"
-        ).distinct()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        content.addView(TextView(this).apply {
-            text = "Tap a color to use it for this stop"
-            textSize = 12f; setTextColor(uiMuted); setPadding(dp(3), dp(2), dp(3), dp(9))
-        })
-        var picker: AlertDialog? = null
-        colors.chunked(6).forEach { rowColors ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+        val presets=listOf(
+            "#FFFFFF","#D9D9D9","#808080","#202020","#000000",
+            "#F44336","#E91E63","#9C27B0","#673AB7","#3F51B5",
+            "#2196F3","#03A9F4","#00BCD4","#009688","#4CAF50",
+            "#8BC34A","#CDDC39","#FFEB3B","#FFC107","#FF9800",
+            "#795548","#607D8B","#0B3D91","#00695C","#7B1FA2"
+        )
+        var hsv=FloatArray(3)
+        Color.colorToHSV(Color.parseColor(currentColor),hsv)
+        val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(8),dp(14),dp(8)) }
+        val preview=View(this).apply { background=rounded(Color.HSVToColor(hsv),dp(8)) }
+        content.addView(preview,LinearLayout.LayoutParams(-1,dp(38)))
+        content.addView(TextView(this).apply { text="COLOR WHEEL";textSize=11f;setTextColor(uiMuted);setPadding(0,dp(8),0,dp(4)) })
+        val wheel=object:View(this) {
+            val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val bounds=android.graphics.RectF()
+            override fun onDraw(canvas:android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val cx=width/2f; val cy=height/2f; val radius=(minOf(width,height)/2f-dp(12))
+                paint.style=android.graphics.Paint.Style.STROKE;paint.strokeWidth=dp(28).toFloat()
+                paint.shader=android.graphics.SweepGradient(cx,cy,intArrayOf(
+                    Color.RED,Color.MAGENTA,Color.BLUE,Color.CYAN,Color.GREEN,Color.YELLOW,Color.RED
+                ),null)
+                canvas.drawCircle(cx,cy,radius-dp(14),paint);paint.shader=null
+                val angle=Math.toRadians(hsv[0].toDouble())
+                val sx=cx+ kotlin.math.cos(angle).toFloat()*(radius-dp(14))
+                val sy=cy+ kotlin.math.sin(angle).toFloat()*(radius-dp(14))
+                paint.style=android.graphics.Paint.Style.FILL;paint.color=Color.WHITE
+                canvas.drawCircle(sx,sy,dp(8).toFloat(),paint);paint.color=Color.BLACK
+                paint.style=android.graphics.Paint.Style.STROKE;paint.strokeWidth=dp(2).toFloat()
+                canvas.drawCircle(sx,sy,dp(8).toFloat(),paint)
             }
-            rowColors.forEach { color ->
-                val swatch = TextView(this).apply {
-                    gravity = Gravity.CENTER
-                    text = if (color.equals(currentColor, true)) "✓" else ""
-                    textSize = 18f
-                    setTextColor(if (Color.luminance(Color.parseColor(color)) < 0.48f) Color.WHITE else Color.BLACK)
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(Color.parseColor(color))
-                        setStroke(dp(if (color.equals(currentColor, true)) 3 else 1),
-                            if (color.equals(currentColor, true)) uiBlue else 0xffaeb8c2.toInt())
-                        cornerRadius = dp(6).toFloat()
-                    }
-                    contentDescription = "Choose color $color"
-                    setOnClickListener {
-                        picker?.dismiss()
-                        onPick(color)
-                    }
+            override fun onTouchEvent(event:android.view.MotionEvent):Boolean {
+                if(event.action==android.view.MotionEvent.ACTION_DOWN||event.action==android.view.MotionEvent.ACTION_MOVE) {
+                    val dx=event.x-width/2f;val dy=event.y-height/2f
+                    hsv[0]=((Math.toDegrees(kotlin.math.atan2(dy.toDouble(),dx.toDouble()))+360.0)%360.0).toFloat()
+                    preview.setBackgroundColor(Color.HSVToColor(hsv));invalidate();return true
                 }
-                row.addView(swatch, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                    setMargins(dp(3), dp(3), dp(3), dp(3))
-                })
+                return true
             }
-            content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
-        picker = AlertDialog.Builder(this)
-            .setTitle("Choose a color")
-            .setView(ScrollView(this).apply { addView(content) })
-            .setNegativeButton("Cancel", null)
-            .create()
-        picker?.show()
+        content.addView(wheel,LinearLayout.LayoutParams(-1,dp(190)))
+        fun slider(label:String,index:Int) {
+            content.addView(TextView(this).apply{text=label;textSize=10f;setTextColor(uiMuted)})
+            content.addView(SeekBar(this).apply {
+                max=1000;progress=(hsv[index]*1000).toInt().coerceIn(0,1000)
+                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seek:SeekBar?,value:Int,fromUser:Boolean) {
+                        hsv[index]=value/1000f;preview.setBackgroundColor(Color.HSVToColor(hsv));wheel.invalidate()
+                    }
+                    override fun onStartTrackingTouch(seek:SeekBar?) {}
+                    override fun onStopTrackingTouch(seek:SeekBar?) {}
+                })
+            })
+        }
+        slider("SATURATION",1);slider("BRIGHTNESS",2)
+        content.addView(TextView(this).apply{text="READY-MADE PALETTE";textSize=11f;setTextColor(uiMuted);setPadding(0,dp(8),0,dp(4))})
+        presets.chunked(5).forEach { rowColors ->
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+            rowColors.forEach { color ->
+                row.addView(View(this).apply {
+                    background=rounded(Color.parseColor(color),dp(5));isClickable=true
+                    setOnClickListener { hsv=FloatArray(3).also { Color.colorToHSV(Color.parseColor(color),it) };preview.setBackgroundColor(Color.parseColor(color));wheel.invalidate() }
+                },LinearLayout.LayoutParams(0,dp(34),1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))})
+            }
+            content.addView(row)
+        }
+        AlertDialog.Builder(this).setTitle("Choose custom color").setView(ScrollView(this).apply{addView(content)})
+            .setNegativeButton("Cancel",null).setPositiveButton("Apply color") { _,_ -> onPick(String.format(Locale.US,"#%06X",0xFFFFFF and Color.HSVToColor(hsv))) }.show()
     }
 
     private fun showCustomRampEditor(initialColors: List<String>, onApply: (List<String>) -> Unit) {
@@ -3033,10 +3087,18 @@ class MainActivity : Activity() {
                 updateVectorRampPreview(5)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
-        val palette = listOf("#70A7D8", "#2D9CDB", "#27AE60", "#F2994A", "#9B51E0", "#D65B48", "#F2C94C", "#16A085")
-        val baseColor = spinner(if (isPoint) "Marker fill" else if (isPolygon) "Polygon fill" else "Line color",
-            palette, palette.indexOf(if (isPoint) sym.pointColor else if (isPolygon) sym.fillColor else sym.lineColor).coerceAtLeast(0))
-        val outline = spinner("Outline / stroke color", palette, palette.indexOf(sym.outlineColor).coerceAtLeast(0))
+        var selectedBaseColor=if(isPoint) sym.pointColor else if(isPolygon) sym.fillColor else sym.lineColor
+        var selectedOutlineColor=sym.outlineColor
+        fun colorControl(title:String, initial:String, onChange:(String)->Unit):View {
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            row.addView(TextView(this).apply{text=title;textSize=12f;setTextColor(uiText)},LinearLayout.LayoutParams(0,dp(44),1f))
+            val swatch=View(this).apply{background=rounded(Color.parseColor(initial),dp(7))}
+            row.addView(swatch,LinearLayout.LayoutParams(dp(54),dp(34)).apply{rightMargin=dp(8)})
+            row.addView(smallButton("Color wheel") { showColorPalettePicker(initial) { color -> swatch.setBackgroundColor(Color.parseColor(color)); onChange(color) } })
+            return row
+        }
+        panel.addView(colorControl(if(isPoint) "Marker fill" else if(isPolygon) "Polygon fill" else "Line color",selectedBaseColor) { selectedBaseColor=it })
+        panel.addView(colorControl("Outline / stroke color",selectedOutlineColor) { selectedOutlineColor=it })
         heading("Opacity • ${(sym.opacity * 100).toInt()}%")
         val opacity = SeekBar(this).apply { max = 100; progress = (sym.opacity * 100).toInt() }
         panel.addView(opacity, LinearLayout.LayoutParams(-1, dp(36)))
@@ -3104,9 +3166,8 @@ class MainActivity : Activity() {
                     sym.manualBreaks = enteredManualBreaks
                 }
                 sym.customColorRamp = customRampColors
-                val color = palette[baseColor.selectedItemPosition]
-                if (isPoint) sym.pointColor = color else if (isPolygon) sym.fillColor = color else sym.lineColor = color
-                sym.outlineColor = palette[outline.selectedItemPosition]
+                if (isPoint) sym.pointColor = selectedBaseColor else if (isPolygon) sym.fillColor = selectedBaseColor else sym.lineColor = selectedBaseColor
+                sym.outlineColor = selectedOutlineColor
                 sym.opacity = opacity.progress / 100f
                 if (isPoint) sym.pointSize = (thickness.progress.coerceAtLeast(1) / 2f)
                 else sym.lineWidth = (thickness.progress.coerceAtLeast(1) / 2f)
