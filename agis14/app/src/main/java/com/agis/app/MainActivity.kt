@@ -128,6 +128,7 @@ class MainActivity : Activity() {
     private var pendingExternalRaster: Uri? = null
     private var pendingImageryPolygon: List<LatLng>? = null
     private var pendingTrainingClass: String? = null
+    private var trainingDrawingActive: Boolean = false
     private var pendingSignatureText: String? = null
     private val signatureSaveCode = 29
 
@@ -826,7 +827,13 @@ class MainActivity : Activity() {
         lastSketchTapTime = 0L
         renderSketchOverlay()
         addGeometry(vertices, outputType)
-        status.text = "Feature committed to ${layer.name} • ready to save"
+        if (drawingMode == "Polygon" && trainingDrawingActive && pendingTrainingClass != null) {
+            mode = "Polygon"
+            sketch.clear()
+            status.text = "Sample saved • class: ${pendingTrainingClass} • draw the next polygon"
+        } else {
+            status.text = "Feature committed to ${layer.name} • ready to save"
+        }
         return true
     }
 
@@ -1111,8 +1118,9 @@ class MainActivity : Activity() {
         pendingTrainingClass?.let { attributes["class_name"] = it }
         layers[active].features.add(GisFeature(geometry = geometry, attributes = attributes))
         if (pendingTrainingClass != null) {
-            status.text = "Training polygon added • class: ${pendingTrainingClass}"
-            pendingTrainingClass = null
+            status.text = if (trainingDrawingActive) "Training polygon added • class: ${pendingTrainingClass} • draw the next polygon or Stop Drawing"
+                else "Training polygon added • class: ${pendingTrainingClass}"
+            if (!trainingDrawingActive) pendingTrainingClass = null
         }
         render(); refresh()
     }
@@ -3933,8 +3941,10 @@ class MainActivity : Activity() {
                 val value = className.text.toString().trim()
                 if (value.isBlank()) { message("Enter a class name first."); return@setPositiveButton }
                 pendingTrainingClass = value
+                trainingDrawingActive = true
+                active = layers.indexOf(layer).coerceAtLeast(0)
                 sketch.clear(); mode = "Polygon"; refresh(); render()
-                status.text = "Draw training polygon • class: $value • tap vertices, then Finish Sketch"
+                status.text = "Training samples • $value • draw polygon, finish it, then draw the next one. Use Stop Drawing when done."
             }.show()
     }
 
@@ -3984,6 +3994,7 @@ class MainActivity : Activity() {
         toolButton("−", "Delete class") { reopen { chooseTrainingClass(layer, field, classes) { cls -> AlertDialog.Builder(this).setMessage("Delete all polygons in class '$cls'?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> layer.features.removeAll { it.attributes[field] == cls }; refresh(); openTrainingSampleManager(layer) }.show() } } }
         toolButton("⑂", "Split class") { reopen { splitTrainingClass(layer, field, classes) } }
         toolButton("Σ", "Export signatures") { reopen { exportTrainingSignatures(layer, field) } }
+        toolButton("■", "Stop drawing samples") { trainingDrawingActive = false; pendingTrainingClass = null; mode = null; sketch.clear(); renderSketchOverlay(); status.text = "Training sample drawing stopped"; dialog.dismiss() }
         root.addView(toolbar)
         root.addView(View(this).apply { setBackgroundColor(0xffb7c2cc.toInt()) }, LinearLayout.LayoutParams(-1, dp(1)))
         val tableScroll = HorizontalScrollView(this).apply { isFillViewport = true }
