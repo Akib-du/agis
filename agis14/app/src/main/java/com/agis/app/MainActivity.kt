@@ -3766,8 +3766,6 @@ class MainActivity : Activity() {
                         inputs.put(band, JSONObject().put("path", layer.sourcePath).put("band", number))
                     }
                 }
-                val missing = required.filterNot { inputs.has(it) }
-                if (missing.isNotEmpty()) { message("Assign raster input(s) for: " + missing.joinToString(", ")); return@setPositiveButton }
                 val folder = File(cacheDir, "agis_ndi_${System.currentTimeMillis()}").apply { mkdirs() }
                 status.text = "Calculating ${selected.size} spectral indices…"; showToolProgress("Calculating spectral indices")
                 Thread {
@@ -3878,7 +3876,6 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Training Sample Manager")
                 .setMessage("Load an existing polygon training-sample Shapefile/GeoPackage using Add Data or create a new polygon sample layer.")
                 .setPositiveButton("Load from file") { _, _ -> openData() }
-                .setNeutralButton("Browse Shapefile folder") { _, _ -> openGdbFolder() }
                 .setNeutralButton("Create sample layer") { _, _ -> createTrainingSampleLayer() }
                 .setNegativeButton("Close", null).show()
             return
@@ -3888,7 +3885,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Training Sample Manager")
             .setItems(choices.toTypedArray()) { _, which ->
                 if (which == 0) createTrainingSampleLayer() else openTrainingSampleManager(polygonLayers[which - 1])
-            }.setNegativeButton("Load existing samples") { _, _ -> openData() }.show()
+            }.setNegativeButton("Load existing samples") { _, _ -> openGdbFolder() }.show()
     }
 
     private fun createTrainingSampleLayer() {
@@ -3925,7 +3922,7 @@ class MainActivity : Activity() {
                     5 -> exportVector("Shapefile")
                     6 -> exportTrainingSignatures(layer, field)
                 }
-            }.setNegativeButton("Load existing samples") { _, _ -> openData() }
+            }.setNegativeButton("Load existing samples") { _, _ -> openGdbFolder() }
             .setNeutralButton("Close", null).show()
     }
 
