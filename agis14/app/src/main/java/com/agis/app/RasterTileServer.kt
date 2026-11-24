@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
  * only the requested tile from the original source and stores it in disk cache.
  */
 object RasterTileServer {
-    private const val PORT = 18765
+    @Volatile private var port = 18765
     private val rasters = ConcurrentHashMap<String, TileRaster>()
     @Volatile private var appContext: Context? = null
     @Volatile private var serverStarted = false
@@ -30,10 +30,11 @@ object RasterTileServer {
     private fun start(context: Context) {
         appContext = context.applicationContext
         if (serverStarted) return
+        val socket = ServerSocket(0)
+        port = socket.localPort
         serverStarted = true
         thread(name = "aGIS-XYZ-server", isDaemon = true) {
             try {
-                val socket = ServerSocket(PORT)
                 while (true) {
                     val client = socket.accept()
                     thread(name = "aGIS-XYZ-request", isDaemon = true) { handle(client) }
@@ -61,7 +62,7 @@ object RasterTileServer {
             raster.renderer, raster.band, raster.redBand, raster.greenBand, raster.blueBand,
             raster.colorRamp, raster.reverseRamp, raster.classCount, raster.customColorRamp.toList()
         )
-        return "http://127.0.0.1:$PORT/tilejson/$key.json"
+        return "http://127.0.0.1:$port/tilejson/$key.json"
     }
 
     private fun handle(socket: Socket) {
