@@ -3722,7 +3722,7 @@ class MainActivity : Activity() {
         val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
         if (available.isEmpty()) { message("No readable raster source is available. Re-add the imagery."); return }
         val bandNames = listOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
-        val indices = listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI", "EVI", "SAVI", "GNDVI", "NDRE", "NBR", "NDSI", "UI", "NDTI")
+        val indices = listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI", "EVI", "SAVI", "GNDVI", "NDRE", "NBR", "NDSI", "UI", "NDTI", "NBR2", "AWEI_sh", "AWEI_nsh", "BAI", "IBI", "NIRv", "VARI", "NDGI", "RVI")
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
         val scroll = ScrollView(this).apply { addView(panel) }
         val selectors = linkedMapOf<String, Spinner>()
@@ -3790,14 +3790,24 @@ class MainActivity : Activity() {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
         val output = EditText(this).apply { setText("Composite_Stack"); hint = "Output raster name"; setTextColor(uiText) }
         panel.addView(TextView(this).apply { text = "INPUT RASTERS / BANDS"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()) })
-        val checks = available.mapIndexed { i, raster ->
-            CheckBox(this).apply {
-                text = "${raster.name} • Band 1"
-                textSize = 12f; setTextColor(uiText); isChecked = i < 2
-            }.also { panel.addView(it) }
+        val controls = available.mapIndexed { i, raster ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val check = CheckBox(this).apply {
+                text = raster.name
+                textSize = 11f; setTextColor(uiText); isChecked = i < 2
+            }
+            row.addView(check, LinearLayout.LayoutParams(0, dp(44), 1f))
+            val band = EditText(this).apply {
+                setText("1"); hint = "Band"; textSize = 11f
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
+                setTextColor(uiText); setBackgroundColor(0xff304354.toInt())
+            }
+            row.addView(band, LinearLayout.LayoutParams(dp(58), dp(40)))
+            panel.addView(row)
+            Pair(check, band)
         }
         panel.addView(TextView(this).apply {
-            text = "Each selected layer contributes Band 1. Inputs are reprojected/resampled to the first selected raster grid. Use the same scene and resolution where possible."
+            text = "Select any number of input layers and enter the band number for each. Inputs are reprojected/resampled to the first selected raster grid. Use the same scene and resolution where possible."
             textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(8), 0, dp(5))
         })
         panel.addView(TextView(this).apply { text = "OUTPUT NAME"; textSize = 10f; setTextColor(uiMuted) })
@@ -3805,10 +3815,14 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Composite Raster • Band Stack")
             .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
-                val chosen = checks.indices.filter { checks[it].isChecked }
+                val chosen = controls.indices.filter { controls[it].first.isChecked }
                 if (chosen.size < 2) { message("Select at least two input rasters."); return@setPositiveButton }
                 val inputs = org.json.JSONArray()
-                chosen.forEach { i -> inputs.put(JSONObject().put("path", available[i].sourcePath).put("band", 1).put("name", available[i].name)) }
+                for (i in chosen) {
+                    val band = controls[i].second.text.toString().toIntOrNull() ?: 1
+                    if (band < 1) { message("Band numbers must be 1 or greater."); return@setPositiveButton }
+                    inputs.put(JSONObject().put("path", available[i].sourcePath).put("band", band).put("name", available[i].name + " • Band " + band))
+                }
                 val file = File(cacheDir, "agis_composite_${System.currentTimeMillis()}.tif")
                 status.text = "Stacking ${chosen.size} raster bands…"; showToolProgress("Building raster stack")
                 Thread {
@@ -3877,7 +3891,7 @@ class MainActivity : Activity() {
                 .setMessage("Load an existing polygon training-sample Shapefile/GeoPackage using Add Data or create a new polygon sample layer.")
                 .setPositiveButton("Load from file") { _, _ -> openData() }
                 .setNeutralButton("Create sample layer") { _, _ -> createTrainingSampleLayer() }
-                .setNegativeButton("Close", null).show()
+                .setNegativeButton("Browse Shapefile folder") { _, _ -> openGdbFolder() }.show()
             return
         }
         val polygonLayers = layers.filter { it.features.any { f -> f.geometry.geometryType in listOf("Polygon", "MultiPolygon") } }
