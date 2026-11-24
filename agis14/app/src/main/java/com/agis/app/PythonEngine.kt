@@ -108,6 +108,18 @@ object PythonEngine {
             .callAttr("export_vector_geojson", geojson, name, outputDir, format).toString()
     }
 
+    fun overwriteVectorLayer(context: Context, sourcePath: String, layerName: String, geojson: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("overwrite_vector_layer", sourcePath, layerName, geojson).toString()
+    }
+
+    fun zipVectorFolder(context: Context, folderPath: String, outputPath: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("zip_vector_folder", folderPath, outputPath).toString()
+    }
+
     fun rasterClipByLayer(context: Context, input: String, output: String,
                           geoJson: String, mode: String): String {
         start(context)
