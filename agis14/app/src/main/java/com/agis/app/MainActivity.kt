@@ -3578,7 +3578,18 @@ class MainActivity : Activity() {
         }
         val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
-        val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val band=spinner("SINGLE BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val rgbBandOptions=(1..bandCount.coerceAtLeast(1)).map{"Band $it"}
+        val redBand=spinner("RED CHANNEL",rgbBandOptions,raster.redBand-1)
+        val greenBand=spinner("GREEN CHANNEL",rgbBandOptions,raster.greenBand-1)
+        val blueBand=spinner("BLUE CHANNEL",rgbBandOptions,raster.blueBand-1)
+        val rgbControls=listOf(redBand,greenBand,blueBand)
+        fun updateRgbControls() { rgbControls.forEach { it.isEnabled = renderer.selectedItemPosition == 0 } }
+        renderer.onItemSelectedListener=object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateRgbControls() }
+        }
+        updateRgbControls()
         val classes=spinner("CLASSES", listOf("3","5","7","9","12"), listOf(3,5,7,9,12).indexOf(raster.classCount).let { if(it < 0) 1 else it })
         val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
         val predefinedRasterRamps = listOf(
@@ -3658,6 +3669,9 @@ class MainActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
+                val newRedBand=redBand.selectedItemPosition+1
+                val newGreenBand=greenBand.selectedItemPosition+1
+                val newBlueBand=blueBand.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
                 val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
                 dialog.dismiss(); status.text="Applying raster symbology…"
@@ -3669,7 +3683,9 @@ class MainActivity : Activity() {
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
+                        raster.renderer=newRenderer; raster.band=newBand
+                        raster.redBand=newRedBand; raster.greenBand=newGreenBand; raster.blueBand=newBlueBand
+                        raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
                         runOnUiThread {
                             render()
                             refresh()
