@@ -111,6 +111,8 @@ def rasterio_metadata(path):
             "dtype": list(dataset.dtypes),
             "crs": str(dataset.crs) if dataset.crs else None,
             "transform": tuple(dataset.transform),
+            "resolution": (abs(dataset.transform.a), abs(dataset.transform.e)),
+            "resolution_units": "map units per pixel" if dataset.crs and dataset.crs.is_projected else "degrees per pixel",
             "bounds": tuple(dataset.bounds),
             "nodata": dataset.nodata,
         }
