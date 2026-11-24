@@ -3930,19 +3930,13 @@ class MainActivity : Activity() {
         Triple("Analysis Tools", "Merge", "Combine features from two vector layers."),
         Triple("Spatial Analyst", "Raster Calculator", "Evaluate raster map algebra expressions."),
         Triple("Spatial Analyst", "Reclassify", "Reclassify raster values using histogram or manual breaks."),
-        Triple("Spatial Analyst", "Euclidean Distance", "Calculate straight-line distance from source cells."),
-        Triple("Spatial Analyst", "Slope", "Calculate terrain slope from an elevation raster."),
-        Triple("Spatial Analyst", "Aspect", "Calculate terrain aspect from an elevation raster."),
-        Triple("Spatial Analyst", "Hillshade", "Create shaded relief from an elevation raster."),
-        Triple("Spatial Analyst", "Focal Statistics", "Calculate moving-window raster statistics."),
-        Triple("Spatial Analyst", "Zonal Statistics", "Summarize raster values by polygon zones."),
+        Triple("Spatial Analyst", "Clip Raster", "Clip raster by vector boundary or extent."),
+        Triple("Spatial Analyst", "Resample Raster", "Change raster cell size."),
+        Triple("Spatial Analyst", "Band Statistics", "Calculate raster band statistics."),
         Triple("Data Management", "Project", "Transform vector coordinates to a target CRS."),
-        Triple("Data Management", "Define Projection", "Assign a CRS to data with unknown projection."),
-        Triple("Data Management", "Add Field", "Add a typed attribute field."),
-        Triple("Data Management", "Calculate Geometry Attributes", "Calculate area, length and coordinates."),
-        Triple("Data Management", "Repair Geometry", "Check and repair invalid geometries."),
-        Triple("Data Management", "Append", "Append features to an existing layer."),
-        Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygons."),
+        Triple("Data Management", "Add Field", "Open the attribute table to create a new field."),
+        Triple("Data Management", "Calculate Geometry Attributes", "Calculate feature area and length."),
+        Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygon features."),
         Triple("Conversion", "Polygon to Raster", "Rasterize vector features to GeoTIFF."),
         Triple("Conversion", "Raster Format Conversion", "Convert raster datasets to GeoTIFF, PNG, JPEG or VRT."),
         Triple("Conversion", "Vector to Shapefile", "Export a Shapefile package."),
@@ -3950,17 +3944,13 @@ class MainActivity : Activity() {
         Triple("Conversion", "Vector to GeoJSON", "Export GeoJSON."),
         Triple("Conversion", "Vector to KML", "Export KML."),
         Triple("Image Analyst", "NDI Calculation", "Calculate common multispectral indices."),
-        Triple("Image Analyst", "Composite Raster", "Stack selected raster bands into a multiband GeoTIFF."),
-        Triple("Image Analyst", "Calculate Statistics", "Calculate raster band statistics."),
-        Triple("Spatial Statistics", "Average Nearest Neighbor", "Measure point pattern spacing."),
-        Triple("Spatial Statistics", "Global Moran's I", "Measure global spatial autocorrelation."),
-        Triple("Spatial Statistics", "Hot Spot Analysis", "Identify statistically significant hot and cold spots."),
-        Triple("3D Analyst", "Viewshed", "Identify visible terrain cells from observer points."),
-        Triple("Network Analyst", "Route", "Network routing requires a routable network dataset.")
+        Triple("Image Analyst", "Composite Raster", "Stack selected raster bands into a multiband GeoTIFF.")
     )
 
     private fun runGeoprocessingTool(name: String) {
         when (name) {
+            "Add Field" -> showTable()
+            "Calculate Geometry Attributes" -> { if (layers.isEmpty()) message("Load a vector layer first") else showTable() }
             "Buffer" -> buffer()
             "Clip" -> clip()
             "Merge", "Append" -> merge()
