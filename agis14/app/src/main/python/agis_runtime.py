@@ -472,20 +472,24 @@ def export_vector_geojson(geojson_text, layer_name, output_dir, output_format):
         raise RuntimeError("OGR could not read the in-memory vector export")
     safe = "".join(c if c.isalnum() or c == "_" else "_" for c in layer_name) or "features"
     if output_format == "Shapefile":
+        # Let GDAL's native VectorTranslate pipeline copy the complete layer.
+        # This avoids the slow Python loop which copied every OGR feature individually.
         folder = os.path.join(output_dir, safe)
         os.makedirs(folder, exist_ok=True)
-        driver = ogr.GetDriverByName("ESRI Shapefile")
-        ds = driver.CreateDataSource(folder)
-        lyr = src.GetLayer(0)
-        out = ds.CreateLayer(safe, lyr.GetSpatialRef(), lyr.GetGeomType(),
-                             options=["ENCODING=UTF-8"])
-        for i in range(lyr.GetLayerDefn().GetFieldCount()):
-            out.CreateField(lyr.GetLayerDefn().GetFieldDefn(i))
-        for feat in lyr:
-            out.CreateFeature(feat)
-        ds = None
+        shp_path = os.path.join(folder, safe + ".shp")
+        from osgeo import gdal
+        options = gdal.VectorTranslateOptions(
+            format="ESRI Shapefile",
+            layerCreationOptions=["ENCODING=UTF-8"]
+        )
+        translated = gdal.VectorTranslate(shp_path, source_path, options=options)
+        if translated is None:
+            raise RuntimeError(gdal.GetLastErrorMsg() or "GDAL could not create the Shapefile")
+        translated = None
+        src = None
         archive = os.path.join(output_dir, safe + "_shapefile.zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        # Fast compression is substantially quicker for large attribute tables/geometries.
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
             for root, _, files in os.walk(folder):
                 for name in files:
                     path = os.path.join(root, name)
