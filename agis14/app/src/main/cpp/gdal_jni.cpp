@@ -173,7 +173,7 @@ struct AgisRampStop { double p; int r; int g; int b; };
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount, jint jmaxDimension) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount, jint jmaxDimension, jint jredBand, jint jgreenBand, jint jblueBand) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
@@ -181,6 +181,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     const bool reverseRamp = (jreverse == JNI_TRUE);
     const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
     const int requestedMaxDim = std::max(512, std::min(8192, static_cast<int>(jmaxDimension)));
+    const int rgbBands[3] = {static_cast<int>(jredBand), static_cast<int>(jgreenBand), static_cast<int>(jblueBand)};
     GDALAllRegister();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
@@ -218,10 +219,18 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     std::vector<int> hasNodata;
     const bool singleBandMode = (rendererMode == 1 || rendererMode == 2 || rendererMode == 3);
     if (selectedBand < 1 || selectedBand > bands) { GDALClose(ds); return env->NewStringUTF("ERROR: Selected raster band does not exist."); }
-    const int readBands = singleBandMode ? 1 : std::min(bands, 4);
+    if (!singleBandMode) {
+        for (int channel = 0; channel < 3; ++channel) {
+            if (rgbBands[channel] < 1 || rgbBands[channel] > bands) {
+                GDALClose(ds);
+                return env->NewStringUTF("ERROR: RGB channel selection refers to a band that does not exist.");
+            }
+        }
+    }
+    const int readBands = singleBandMode ? 1 : 3;
     values.resize(readBands); mins.resize(readBands); maxs.resize(readBands); nodata.resize(readBands); hasNodata.resize(readBands);
     for (int b = 0; b < readBands; ++b) {
-        GDALRasterBand* band = ds->GetRasterBand(singleBandMode ? selectedBand : b + 1);
+        GDALRasterBand* band = ds->GetRasterBand(singleBandMode ? selectedBand : rgbBands[b]);
         values[b].resize(count);
         double mm[2] = {0.0, 0.0};
         if (band->ComputeRasterMinMax(FALSE, mm) != CE_None) { GDALClose(ds); return env->NewStringUTF("ERROR: Could not calculate raster display stretch."); }
@@ -288,7 +297,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         if (outBand == 3) {
             for (size_t i = 0; i < count; ++i) {
                 bool valid = true;
-                for (int b = 0; b < std::min(readBands, 3); ++b)
+                for (int b = 0; b < readBands; ++b)
                     if (hasNodata[b] && values[b][i] == static_cast<float>(nodata[b])) valid = false;
                 if (readBands >= 4 && values[3][i] == 0) valid = false;
                 rgba[i] = valid ? 255 : 0;
@@ -301,8 +310,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
                 const auto color=palette(t,rampId,reverseRamp);rgba[i]=color[outBand];
             }
         } else {
-            int sourceBand=(readBands>=3)?outBand:0;
-            if(readBands==2&&outBand<3)sourceBand=0;
+            const int sourceBand = std::min(outBand, readBands - 1);
             for(size_t i=0;i<count;++i)rgba[i]=stretch(values[sourceBand][i],sourceBand);
             if(singleBandMode&&reverseRamp)for(size_t i=0;i<count;++i)rgba[i]=static_cast<unsigned char>(255-rgba[i]);
         }
