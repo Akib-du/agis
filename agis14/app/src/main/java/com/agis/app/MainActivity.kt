@@ -1763,46 +1763,63 @@ class MainActivity : Activity() {
                     showToolProgress("Preparing band ${bandIndex+1}/${bands.size}: $band")
                     val href=resolveSatelliteAssetUrl(rawHref)
                     val out=File(dir,id+"_"+band+".tif")
-                    val c=URL(href).openConnection() as HttpURLConnection
-                    c.connectTimeout=30000; c.readTimeout=300000
-                    if(c.responseCode !in 200..299) error("HTTP ${c.responseCode} while downloading "+band)
-                    val expected=c.contentLengthLong
-                    var lastUi=0L
-                    c.inputStream.use { input -> out.outputStream().use { output ->
-                        val buf=ByteArray(128*1024); var total=0L
-                        while(true) {
-                            val n=input.read(buf); if(n<0) break
-                            total+=n
-                            if(total>2L*1024*1024*1024) error("Band exceeds 2 GB limit")
-                            output.write(buf,0,n)
-                            if(total-lastUi>=1024L*1024L) {
-                                lastUi=total
-                                val mb=total/1048576.0
-                                val label=if(expected>0) "Band ${bandIndex+1}/${bands.size} • $band • %.1f / %.1f MB (%d%%)".format(Locale.US,mb,expected/1048576.0,(total*100/expected).coerceIn(0,100))
-                                    else "Band ${bandIndex+1}/${bands.size} • $band • %.1f MB downloaded".format(Locale.US,mb)
-                                showToolProgress(label)
-                            }
-                        }
-                    } }
-                    c.disconnect()
-                    val sig=ByteArray(4); val n=out.inputStream().use { it.read(sig) }
-                    val valid=n==4 && ((sig[0]==0x49.toByte() && sig[1]==0x49.toByte() && sig[2]==0x2a.toByte() && sig[3]==0.toByte()) || (sig[0]==0x4d.toByte() && sig[1]==0x4d.toByte() && sig[2]==0.toByte() && sig[3]==0x2a.toByte()))
-                    if(!valid || out.length()<1024) { out.delete(); error("Band "+band+" is not a valid TIFF."); }
-                    // Clip every downloaded band to the exact AOI polygon before it is imported.
                     val clipped=File(dir,id+"_"+band+"_AOI.tif")
                     val feature=org.json.JSONObject()
                         .put("type","Feature")
                         .put("geometry",aoi)
                         .put("properties",org.json.JSONObject())
-                    showToolProgress("Clipping band ${bandIndex+1}/${bands.size}: $band to AOI…")
-                    PythonEngine.rasterClipByLayer(
-                        this, out.absolutePath, clipped.absolutePath, feature.toString(), "mask"
-                    )
-                    if(!clipped.exists() || clipped.length()<1024) {
+
+                    // COG assets support HTTP range reads: try clipping directly from the
+                    // remote asset so only AOI-overlapping blocks need to cross the network.
+                    showToolProgress("Reading AOI window ${bandIndex+1}/${bands.size}: $band…")
+                    val remoteClipped=runCatching {
+                        PythonEngine.rasterClipByLayer(
+                            this, "/vsicurl/"+href, clipped.absolutePath, feature.toString(), "mask"
+                        )
+                        clipped.exists() && clipped.length()>1024
+                    }.getOrDefault(false)
+
+                    if(!remoteClipped) {
                         clipped.delete()
-                        error("AOI clipping failed for band $band; no unclipped image was imported.")
+                        showToolProgress("Downloading full source for fallback • $band")
+                        val c=URL(href).openConnection() as HttpURLConnection
+                        c.connectTimeout=30000; c.readTimeout=300000
+                        if(c.responseCode !in 200..299) error("HTTP ${c.responseCode} while downloading "+band)
+                        val expected=c.contentLengthLong
+                        var lastUi=0L
+                        c.inputStream.use { input -> out.outputStream().use { output ->
+                            val buf=ByteArray(128*1024); var total=0L
+                            while(true) {
+                                val n=input.read(buf); if(n<0) break
+                                total+=n
+                                if(total>2L*1024*1024*1024) error("Band exceeds 2 GB limit")
+                                output.write(buf,0,n)
+                                if(total-lastUi>=1024L*1024L) {
+                                    lastUi=total
+                                    val mb=total/1048576.0
+                                    val label=if(expected>0) "Band ${bandIndex+1}/${bands.size} • $band • %.1f / %.1f MB (%d%%)".format(Locale.US,mb,expected/1048576.0,(total*100/expected).coerceIn(0,100))
+                                        else "Band ${bandIndex+1}/${bands.size} • $band • %.1f MB downloaded".format(Locale.US,mb)
+                                    showToolProgress(label)
+                                }
+                            }
+                        } }
+                        c.disconnect()
+                        val sig=ByteArray(4); val n=out.inputStream().use { it.read(sig) }
+                        val valid=n==4 && ((sig[0]==0x49.toByte() && sig[1]==0x49.toByte() && sig[2]==0x2a.toByte() && sig[3]==0.toByte()) || (sig[0]==0x4d.toByte() && sig[1]==0x4d.toByte() && sig[2]==0.toByte() && sig[3]==0x2a.toByte()))
+                        if(!valid || out.length()<1024) { out.delete(); error("Band "+band+" is not a valid TIFF."); }
+                        showToolProgress("Clipping downloaded band ${bandIndex+1}/${bands.size}: $band…")
+                        PythonEngine.rasterClipByLayer(
+                            this, out.absolutePath, clipped.absolutePath, feature.toString(), "mask"
+                        )
+                        if(!clipped.exists() || clipped.length()<1024) {
+                            clipped.delete()
+                            error("AOI clipping failed for band $band; no unclipped image was imported.")
+                        }
+                        out.delete()
                     }
-                    out.delete()
+                    if(!clipped.exists() || clipped.length()<1024)
+                        error("AOI clip produced no usable pixels for band $band.")
+
                     files.add(clipped to (date+" "+id+" "+band+" AOI"))
                 }
                 runOnUiThread {
