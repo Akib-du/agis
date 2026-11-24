@@ -3563,15 +3563,20 @@ class MainActivity : Activity() {
             return Spinner(this).apply { this.adapter=adapter; setSelection(selected.coerceIn(values.indices)) }
                 .also { panel.addView(it,LinearLayout.LayoutParams(-1,dp(44))) }
         }
-        val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
-        val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
-        val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1).coerceAtLeast(1)
+        val hasRgbBands = bandCount >= 3
+        val rendererOptions = if (hasRgbBands)
+            listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)")
+        else listOf("Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)")
+        val rendererSelection = if (hasRgbBands) raster.renderer.coerceIn(0, 3) else (raster.renderer - 1).coerceIn(0, 2)
+        val renderer=spinner("RENDERER",rendererOptions,rendererSelection)
+        val band=spinner("BAND",(1..bandCount).map{"Band $it"},raster.band-1)
         val channelOptions = (1..bandCount.coerceAtLeast(1)).map { "Band $it" }
         val redChannel = spinner("RED CHANNEL", channelOptions, raster.redBand - 1)
         val greenChannel = spinner("GREEN CHANNEL", channelOptions, raster.greenBand - 1)
         val blueChannel = spinner("BLUE CHANNEL", channelOptions, raster.blueBand - 1)
         fun updateRgbControls() {
-            val show = renderer.selectedItemPosition == 0
+            val show = hasRgbBands && renderer.selectedItemPosition == 0
             listOf(redChannel, greenChannel, blueChannel).forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
         }
         renderer.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -3657,12 +3662,13 @@ class MainActivity : Activity() {
             .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
+                val newRenderer=if (hasRgbBands) renderer.selectedItemPosition else renderer.selectedItemPosition + 1
+                val newBand=band.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
                 val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
-                val newRedBand = redChannel.selectedItemPosition + 1
-                val newGreenBand = greenChannel.selectedItemPosition + 1
-                val newBlueBand = blueChannel.selectedItemPosition + 1
+                val newRedBand = (redChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
+                val newGreenBand = (greenChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
+                val newBlueBand = (blueChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
                 dialog.dismiss(); status.text="Applying raster symbology…"
                 showToolProgress("Applying raster symbology")
                 Thread {
@@ -3684,7 +3690,7 @@ class MainActivity : Activity() {
                     } catch(e:Exception){runOnUiThread{hideToolProgress();message("Could not apply raster symbology:\n${e.message}")}}
                 }.start()
             }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);redChannel.setSelection(0);greenChannel.setSelection(minOf(1, channelOptions.lastIndex));blueChannel.setSelection(minOf(2, channelOptions.lastIndex));ramp.setSelection(0);reverse.isChecked=false }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(if (hasRgbBands) 0 else 1);band.setSelection(0);redChannel.setSelection(0);greenChannel.setSelection(minOf(1, channelOptions.lastIndex));blueChannel.setSelection(minOf(2, channelOptions.lastIndex));ramp.setSelection(0);reverse.isChecked=false }
         }
         updateClassBreakPreview()
         dialog.show()
