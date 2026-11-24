@@ -24,19 +24,19 @@ object GdalEngine {
 
     external fun nativeRenderRasterTile(
         path: String, outputPngPath: String, z: Int, x: Int, y: Int,
-        band: Int, renderer: Int, ramp: Int, reverse: Boolean,
-        customColors: String, classCount: Int
+        band: Int, redBand: Int, greenBand: Int, blueBand: Int,
+        renderer: Int, ramp: Int, reverse: Boolean, customColors: String, classCount: Int
     ): String
 
     fun renderRasterTile(
         path: String, outputPngPath: String, z: Int, x: Int, y: Int,
-        band: Int, renderer: Int, ramp: Int, reverse: Boolean,
-        customColors: String, classCount: Int
+        band: Int, redBand: Int, greenBand: Int, blueBand: Int,
+        renderer: Int, ramp: Int, reverse: Boolean, customColors: String, classCount: Int
     ): String {
         check(available) { status() }
         val result = nativeRenderRasterTile(
-            path, outputPngPath, z, x, y, band, renderer, ramp, reverse,
-            customColors, classCount
+            path, outputPngPath, z, x, y, band, redBand, greenBand, blueBand,
+            renderer, ramp, reverse, customColors, classCount
         )
         check(result == "OK") { result }
         return result
