@@ -44,12 +44,82 @@ object GeoJson {
         return GisLayer(name=name,geometryType=out.firstOrNull()?.geometry?.geometryType ?: "Geometry",features=out)
     }
     fun encode(l:GisLayer):String {
-        val fs=JSONArray()
-        l.features.forEach { f ->
-            val p=JSONObject();f.attributes.forEach{(k,v)->p.put(k,v)}
-            fs.put(JSONObject().put("type","Feature").put("id",f.id).put("geometry",writeGeometry(f.geometry)).put("properties",p))
+        // Stream compact GeoJSON directly into one buffer. Building a tree of
+        // JSONObject/JSONArray objects for every vertex is very expensive for
+        // city-scale polygon layers (e.g. Dhaka administrative boundaries).
+        val out = StringBuilder(1024 * 64)
+        fun appendCoordinate(c: Coordinate) {
+            out.append('[').append(c.x).append(',').append(c.y).append(']')
         }
-        return JSONObject().put("type","FeatureCollection").put("features",fs).toString(2)
+        fun appendLine(coords: Array<Coordinate>) {
+            out.append('[')
+            coords.forEachIndexed { index, coordinate ->
+                if (index > 0) out.append(',')
+                appendCoordinate(coordinate)
+            }
+            out.append(']')
+        }
+        fun appendPolygon(polygon: Polygon) {
+            out.append('[')
+            appendLine(polygon.exteriorRing.coordinates)
+            for (i in 0 until polygon.numInteriorRing) {
+                out.append(',')
+                appendLine(polygon.getInteriorRingN(i).coordinates)
+            }
+            out.append(']')
+        }
+        fun appendGeometry(geometry: Geometry) {
+            out.append("{\"type\":").append(JSONObject.quote(geometry.geometryType))
+                .append(",\"coordinates\":")
+            when (geometry) {
+                is Point -> appendCoordinate(geometry.coordinate)
+                is MultiPoint -> {
+                    out.append('[')
+                    for (i in 0 until geometry.numGeometries) {
+                        if (i > 0) out.append(',')
+                        appendCoordinate(geometry.getGeometryN(i).coordinate)
+                    }
+                    out.append(']')
+                }
+                is Polygon -> appendPolygon(geometry)
+                is MultiPolygon -> {
+                    out.append('[')
+                    for (i in 0 until geometry.numGeometries) {
+                        if (i > 0) out.append(',')
+                        appendPolygon(geometry.getGeometryN(i) as Polygon)
+                    }
+                    out.append(']')
+                }
+                is LineString -> appendLine(geometry.coordinates)
+                is MultiLineString -> {
+                    out.append('[')
+                    for (i in 0 until geometry.numGeometries) {
+                        if (i > 0) out.append(',')
+                        appendLine(geometry.getGeometryN(i).coordinates)
+                    }
+                    out.append(']')
+                }
+                else -> error("Unsupported export ${geometry.geometryType}")
+            }
+            out.append('}')
+        }
+        out.append("{\"type\":\"FeatureCollection\",\"features\":[")
+        l.features.forEachIndexed { index, feature ->
+            if (index > 0) out.append(',')
+            out.append("{\"type\":\"Feature\",\"id\":")
+                .append(JSONObject.quote(feature.id))
+                .append(",\"geometry\":")
+            appendGeometry(feature.geometry)
+            out.append(",\"properties\":{")
+            feature.attributes.entries.forEachIndexed { fieldIndex, entry ->
+                if (fieldIndex > 0) out.append(',')
+                out.append(JSONObject.quote(entry.key)).append(':')
+                    .append(JSONObject.quote(entry.value))
+            }
+            out.append("}}")
+        }
+        out.append("]}")
+        return out.toString()
     }
     private fun readGeometry(o:JSONObject):Geometry {
         val t=o.getString("type");val a=o.optJSONArray("coordinates")

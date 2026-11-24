@@ -3023,7 +3023,7 @@ class MainActivity : Activity() {
         )
         var hsv=FloatArray(3)
         Color.colorToHSV(Color.parseColor(currentColor),hsv)
-        val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(8),dp(14),dp(8)) }
+        val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(8),dp(14),dp(8)); setBackgroundColor(uiPanel) }
         val preview=View(this).apply { background=rounded(Color.HSVToColor(hsv),dp(8)) }
         content.addView(preview,LinearLayout.LayoutParams(-1,dp(38)))
         content.addView(TextView(this).apply { text="COLOR WHEEL";textSize=11f;setTextColor(uiMuted);setPadding(0,dp(8),0,dp(4)) })
@@ -3082,6 +3082,7 @@ class MainActivity : Activity() {
             content.addView(row)
         }
         AlertDialog.Builder(this).setTitle("Choose custom color").setView(ScrollView(this).apply{addView(content)})
+            .setNeutralButton("No Color") { _, _ -> onPick("#00000000") }
             .setNegativeButton("Cancel",null).setPositiveButton("Apply color") { _,_ -> onPick(String.format(Locale.US,"#%06X",0xFFFFFF and Color.HSVToColor(hsv))) }.show()
     }
 
@@ -3090,6 +3091,7 @@ class MainActivity : Activity() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
+            setBackgroundColor(uiPanel)
         }
         val previewBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val stopsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3187,6 +3189,7 @@ class MainActivity : Activity() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
+            setBackgroundColor(uiPanel)
         }
         fun heading(label: String) {
             panel.addView(TextView(this).apply {
@@ -3269,12 +3272,20 @@ class MainActivity : Activity() {
             var currentColor=initial
             val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
             row.addView(TextView(this).apply{text=title;textSize=12f;setTextColor(uiText)},LinearLayout.LayoutParams(0,dp(44),1f))
-            val swatch=View(this).apply{background=rounded(Color.parseColor(initial),dp(7))}
-            row.addView(swatch,LinearLayout.LayoutParams(dp(54),dp(34)).apply{rightMargin=dp(8)})
+            val swatch=TextView(this).apply {
+                gravity=Gravity.CENTER
+                textSize=9f
+                setTextColor(0xff263442.toInt())
+                text = if (currentColor.equals("#00000000", true)) "No Color" else ""
+                background=rounded(if (currentColor.equals("#00000000", true)) 0xffe4e8ec.toInt() else Color.parseColor(currentColor),dp(7))
+            }
+            row.addView(swatch,LinearLayout.LayoutParams(dp(62),dp(34)).apply{rightMargin=dp(8)})
             row.addView(smallButton("Color wheel") {
                 showColorPalettePicker(currentColor) { color ->
                     currentColor=color
-                    swatch.setBackgroundColor(Color.parseColor(color))
+                    val transparent = color.equals("#00000000", true)
+                    swatch.text = if (transparent) "No Color" else ""
+                    swatch.setBackgroundColor(if (transparent) 0xffe4e8ec.toInt() else Color.parseColor(color))
                     onChange(color)
                 }
             })

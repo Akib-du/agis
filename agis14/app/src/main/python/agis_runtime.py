@@ -480,6 +480,7 @@ def export_vector_geojson(geojson_text, layer_name, output_dir, output_format):
         from osgeo import gdal
         options = gdal.VectorTranslateOptions(
             format="ESRI Shapefile",
+            options=["-gt", "65536"],
             layerCreationOptions=["ENCODING=UTF-8"]
         )
         translated = gdal.VectorTranslate(shp_path, source_path, options=options)
