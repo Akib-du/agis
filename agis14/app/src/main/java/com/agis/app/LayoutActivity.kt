@@ -35,6 +35,7 @@ class LayoutActivity : Activity() {
         listOf("Map Frame", "Legend", "North Arrow", "Scale Bar", "Text", "Symbol", "Table").forEach { type ->
             tools.addView(toolButton("+ " + type) { addItem(type) })
         }
+        tools.addView(toolButton("Page Setup") { configurePageSetup() })
         tools.addView(toolButton("Grid Properties") { configureGrid() })
         tools.addView(toolButton("Edit") { editSelected() })
         tools.addView(toolButton("Delete") { deleteSelected() })
@@ -85,6 +86,95 @@ class LayoutActivity : Activity() {
     }
 
     private fun updateSelectionLabel() { /* selection is shown on the canvas and properties dialog */ }
+
+    private fun configurePageSetup() {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 8, 18, 4) }
+        fun label(text: String) { panel.addView(TextView(this).apply { this.text = text; textSize = 12f; setPadding(0, 8, 0, 2) }) }
+        fun spinner(values: List<String>, selected: String): Spinner {
+            val view = Spinner(this).apply {
+                adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, values)
+                setSelection(values.indexOf(selected).coerceAtLeast(0))
+            }
+            panel.addView(view, LinearLayout.LayoutParams(-1, 44))
+            return view
+        }
+        fun field(title: String, value: String): EditText {
+            label(title)
+            return EditText(this).apply { setSingleLine(true); setText(value) }.also { panel.addView(it, LinearLayout.LayoutParams(-1, 44)) }
+        }
+        val sizes = listOf("A0", "A1", "A2", "A3", "A4", "A5", "Letter", "Legal", "Custom")
+        label("Paper size")
+        val size = spinner(sizes, page.paperSize)
+        label("Orientation")
+        val orientation = spinner(listOf("Landscape", "Portrait"), page.orientation)
+        label("Measurement units")
+        val units = spinner(listOf("Millimetres (mm)", "Inches (in)"), page.units)
+        val width = field("Page width", page.pageWidthMm.toString())
+        val height = field("Page height", page.pageHeightMm.toString())
+        val margin = field("Page margin", page.marginMm.toString())
+        label("Page background")
+        val background = spinner(listOf("White", "Off-white", "Light grey", "Transparent"), page.backgroundName)
+        val dpi = field("Export resolution (DPI)", page.exportDpi.toString())
+        val showMargin = CheckBox(this).apply { text = "Show page margin guides"; isChecked = page.showMargin }
+        val showRulers = CheckBox(this).apply { text = "Show rulers"; isChecked = page.showRulers }
+        val showGuides = CheckBox(this).apply { text = "Show center alignment guides"; isChecked = page.showGuides }
+        val showGrid = CheckBox(this).apply { text = "Show layout grid"; isChecked = page.showLayoutGrid }
+        val snap = CheckBox(this).apply { text = "Snap elements to grid"; isChecked = page.snapToGrid }
+        panel.addView(showMargin); panel.addView(showRulers); panel.addView(showGuides); panel.addView(showGrid); panel.addView(snap)
+        val gridSpacing = field("Layout grid spacing (mm)", page.gridSpacingMm.toString())
+        size.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val dimensions = when (sizes[position]) {
+                    "A0" -> 1189f to 841f; "A1" -> 841f to 594f; "A2" -> 594f to 420f
+                    "A3" -> 420f to 297f; "A4" -> 297f to 210f; "A5" -> 210f to 148f
+                    "Letter" -> 279.4f to 215.9f; "Legal" -> 355.6f to 215.9f
+                    else -> null
+                }
+                if (dimensions != null) {
+                    width.setText(dimensions.first.toString()); height.setText(dimensions.second.toString())
+                    width.isEnabled = false; height.isEnabled = false
+                } else { width.isEnabled = true; height.isEnabled = true }
+            }
+        }
+        // Re-apply current dimensions when the dialog opens.
+        if (page.paperSize != "Custom") {
+            val dimensions = when (page.paperSize) {
+                "A0" -> 1189f to 841f; "A1" -> 841f to 594f; "A2" -> 594f to 420f
+                "A3" -> 420f to 297f; "A4" -> 297f to 210f; "A5" -> 210f to 148f
+                "Letter" -> 279.4f to 215.9f; "Legal" -> 355.6f to 215.9f
+                else -> null
+            }
+            dimensions?.let { width.setText(it.first.toString()); height.setText(it.second.toString()) }
+            width.isEnabled = false; height.isEnabled = false
+        }
+        AlertDialog.Builder(this).setTitle("Page Setup")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setPositiveButton("Apply") { _, _ ->
+                var w = width.text.toString().toFloatOrNull() ?: page.pageWidthMm
+                var h = height.text.toString().toFloatOrNull() ?: page.pageHeightMm
+                if (units.selectedItemPosition == 1) { w *= 25.4f; h *= 25.4f }
+                if (orientation.selectedItemPosition == 0 && h > w) { val t = w; w = h; h = t }
+                if (orientation.selectedItemPosition == 1 && w > h) { val t = w; w = h; h = t }
+                page.paperSize = size.selectedItem.toString()
+                page.orientation = orientation.selectedItem.toString()
+                page.units = units.selectedItem.toString()
+                page.pageWidthMm = w.coerceIn(50f, 2000f); page.pageHeightMm = h.coerceIn(50f, 2000f)
+                page.pageHeight = page.pageWidth * page.pageHeightMm / page.pageWidthMm
+                page.marginMm = (margin.text.toString().toFloatOrNull() ?: page.marginMm).coerceIn(0f, 100f)
+                page.backgroundName = background.selectedItem.toString()
+                page.pageBackgroundColor = when (page.backgroundName) {
+                    "Off-white" -> 0xfffffdf5.toInt(); "Light grey" -> 0xfff0f2f4.toInt()
+                    "Transparent" -> Color.TRANSPARENT; else -> Color.WHITE
+                }
+                page.exportDpi = (dpi.text.toString().toIntOrNull() ?: page.exportDpi).coerceIn(72, 600)
+                page.showMargin = showMargin.isChecked; page.showRulers = showRulers.isChecked
+                page.showGuides = showGuides.isChecked; page.showLayoutGrid = showGrid.isChecked
+                page.snapToGrid = snap.isChecked
+                page.gridSpacingMm = (gridSpacing.text.toString().toFloatOrNull() ?: page.gridSpacingMm).coerceIn(1f, 50f)
+                page.invalidate()
+            }.setNegativeButton("Cancel", null).show()
+    }
 
     private fun configureGrid() {
         var frame = items.firstOrNull { it.type == "Map Frame" }
@@ -255,8 +345,23 @@ data class LayoutItem(
 )
 
 class LayoutPage(context: android.content.Context, val items: MutableList<LayoutItem>) : View(context) {
-    private val pageWidth = 1000f
-    private val pageHeight = 720f
+    val pageWidth = 1000f
+    var pageHeight = 1000f * 210f / 297f
+    var pageWidthMm = 297f
+    var pageHeightMm = 210f
+    var paperSize = "A4"
+    var orientation = "Landscape"
+    var units = "Millimetres (mm)"
+    var marginMm = 10f
+    var backgroundName = "White"
+    var pageBackgroundColor = Color.WHITE
+    var exportDpi = 300
+    var showMargin = true
+    var showRulers = true
+    var showGuides = false
+    var showLayoutGrid = false
+    var snapToGrid = false
+    var gridSpacingMm = 5f
     private var scale = 1f
     private var offsetX = 0f
     private var offsetY = 0f
@@ -279,9 +384,10 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
         canvas.save()
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
-        canvas.drawColor(Color.WHITE)
+        canvas.drawColor(pageBackgroundColor)
         val border = Paint(3).apply { color = 0xff8b969f.toInt(); style = Paint.Style.STROKE; strokeWidth = 1.5f }
         canvas.drawRect(1f, 1f, pageWidth - 1f, pageHeight - 1f, border)
+        drawPageGuides(canvas)
         items.forEach { drawItem(canvas, it) }
         selectedItem?.let {
             val p = Paint(3).apply { color = 0xff1689df.toInt(); style = Paint.Style.STROKE; strokeWidth = 2.5f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(7f, 5f), 0f) }
@@ -561,14 +667,47 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
         c.restore()
     }
 
+    private fun drawPageGuides(canvas: Canvas) {
+        val marginX = marginMm * pageWidth / pageWidthMm
+        val marginY = marginMm * pageHeight / pageHeightMm
+        if (showMargin && marginX > 0f && marginY > 0f) {
+            val p = Paint(3).apply { color = 0xff4f91c7.toInt(); style = Paint.Style.STROKE; strokeWidth = 1f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 5f), 0f) }
+            canvas.drawRect(marginX, marginY, pageWidth - marginX, pageHeight - marginY, p)
+        }
+        if (showLayoutGrid) {
+            val spacing = (gridSpacingMm * pageWidth / pageWidthMm).coerceAtLeast(2f)
+            val p = Paint(3).apply { color = 0x228090a0; strokeWidth = 0.7f }
+            var x = spacing
+            while (x < pageWidth) { canvas.drawLine(x, 0f, x, pageHeight, p); x += spacing }
+            var y = spacing
+            while (y < pageHeight) { canvas.drawLine(0f, y, pageWidth, y, p); y += spacing }
+        }
+        if (showGuides) {
+            val p = Paint(3).apply { color = 0xffd28b35.toInt(); strokeWidth = 1f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f) }
+            canvas.drawLine(pageWidth / 2f, 0f, pageWidth / 2f, pageHeight, p)
+            canvas.drawLine(0f, pageHeight / 2f, pageWidth, pageHeight / 2f, p)
+        }
+        if (showRulers) {
+            val p = Paint(3).apply { color = 0xff526170.toInt(); strokeWidth = 1f; textSize = 11f }
+            val step = (50f * pageWidth / pageWidthMm).coerceAtLeast(20f)
+            var x = 0f
+            while (x <= pageWidth) { canvas.drawLine(x, 0f, x, 7f, p); if (x > 0f) canvas.drawText(String.format(Locale.US, "%.0f", x * pageWidthMm / pageWidth), x + 2f, 19f, p); x += step }
+            var y = 0f
+            while (y <= pageHeight) { canvas.drawLine(0f, y, 7f, y, p); y += step }
+        }
+    }
+
     fun exportBitmap(): Bitmap {
-        val bitmap = Bitmap.createBitmap(3000, 2160, Bitmap.Config.ARGB_8888)
+        val outWidth = (pageWidthMm / 25.4f * exportDpi).toInt().coerceIn(300, 12000)
+        val outHeight = (pageHeightMm / 25.4f * exportDpi).toInt().coerceIn(300, 12000)
+        val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.WHITE)
+        canvas.drawColor(pageBackgroundColor)
         canvas.save()
-        canvas.scale(3f, 3f)
+        canvas.scale(outWidth / pageWidth, outHeight / pageHeight)
         val border = paint("#8B969F", Paint.Style.STROKE, 1.5f)
         canvas.drawRect(1f, 1f, pageWidth - 1f, pageHeight - 1f, border)
+        // Page guides are editor aids and are intentionally omitted from the exported artwork.
         items.forEach { drawItem(canvas, it) }
         canvas.restore()
         return bitmap
@@ -593,8 +732,15 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                     item.w = (item.w + dx).coerceIn(35f, pageWidth - item.x)
                     item.h = (item.h + dy).coerceIn(30f, pageHeight - item.y)
                 } else {
-                    item.x = (item.x + dx).coerceIn(0f, pageWidth - item.w)
-                    item.y = (item.y + dy).coerceIn(0f, pageHeight - item.h)
+                    var nx = item.x + dx
+                    var ny = item.y + dy
+                    if (snapToGrid) {
+                        val spacing = (gridSpacingMm * pageWidth / pageWidthMm).coerceAtLeast(2f)
+                        nx = kotlin.math.round(nx / spacing) * spacing
+                        ny = kotlin.math.round(ny / spacing) * spacing
+                    }
+                    item.x = nx.coerceIn(0f, pageWidth - item.w)
+                    item.y = ny.coerceIn(0f, pageHeight - item.h)
                 }
                 lastX = x; lastY = y; invalidate(); return true
             }
