@@ -2540,6 +2540,17 @@ class MainActivity : Activity() {
                     appendLine()
                     appendLine("METADATA")
                     appendLine(metadata)
+                    val resolution = runCatching {
+                        val meta = JSONObject(metadata)
+                        val pixelSize = meta.optJSONArray("resolution")
+                        if (pixelSize != null && pixelSize.length() >= 2) {
+                            val unit = meta.optString("resolution_units", "map units per pixel")
+                            "X: ${pixelSize.optDouble(0)} • Y: ${pixelSize.optDouble(1)} $unit"
+                        } else "Unavailable"
+                    }.getOrDefault("Unavailable")
+                    appendLine()
+                    appendLine("SPATIAL RESOLUTION")
+                    appendLine("Pixel size: $resolution")
                     appendLine()
                     appendLine("GDAL DATASET INSPECTION")
                     appendLine(inspect)
@@ -3752,11 +3763,11 @@ class MainActivity : Activity() {
         if (available.isEmpty()) { message("No readable raster source is available. Re-add the imagery."); return }
         val bandNames = listOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
         val indices = listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI", "EVI", "SAVI", "GNDVI", "NDRE", "NBR", "NDSI", "UI", "NDTI", "NBR2", "AWEI_sh", "AWEI_nsh", "BAI", "IBI", "NIRv", "VARI", "NDGI", "RVI")
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-        val scroll = ScrollView(this).apply { addView(panel) }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)); setBackgroundColor(0xffffffff.toInt()) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(0xffffffff.toInt()); addView(panel) }
         val selectors = linkedMapOf<String, Spinner>()
         val bandNumbers = linkedMapOf<String, EditText>()
-        panel.addView(TextView(this).apply { text = "INPUT BAND MAPPING"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()) })
+        panel.addView(TextView(this).apply { text = "INPUT BAND MAPPING"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff17232e.toInt()) })
         bandNames.forEach { band ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = band; textSize = 11f; setTypeface(null, 1); setTextColor(0xff263746.toInt()) }, LinearLayout.LayoutParams(dp(68), -2))
@@ -3799,20 +3810,20 @@ class MainActivity : Activity() {
             row.addView(spinner, LinearLayout.LayoutParams(0, dp(42), 1f))
             val bandNo = EditText(this).apply {
                 setText("1"); hint = "Band"; textSize = 11f; inputType = android.text.InputType.TYPE_CLASS_NUMBER
-                setSingleLine(true); setTextColor(uiText); setBackgroundColor(0xff304354.toInt())
+                setSingleLine(true); setTextColor(0xff17232e.toInt()); setHintTextColor(0xff667788.toInt()); setBackground(rounded(0xfff4f6f8.toInt(), dp(5)))
             }
             bandNumbers[band] = bandNo
             row.addView(bandNo, LinearLayout.LayoutParams(dp(48), dp(40)).apply { leftMargin = dp(5) })
             panel.addView(row)
         }
-        panel.addView(TextView(this).apply { text = "SELECT INDICES (MULTI-SELECT)"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()); setPadding(0, dp(12), 0, dp(5)) })
+        panel.addView(TextView(this).apply { text = "SELECT INDICES (MULTI-SELECT)"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff17232e.toInt()); setPadding(0, dp(12), 0, dp(5)) })
         val checks = linkedMapOf<String, CheckBox>()
         indices.forEach { index ->
-            val check = CheckBox(this).apply { text = index; textSize = 12f; setTextColor(uiText); isChecked = index in listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI") }
+            val check = CheckBox(this).apply { text = index; textSize = 12f; setTextColor(0xff17232e.toInt()); isChecked = index in listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI") }
             checks[index] = check; panel.addView(check)
         }
-        val outputName = EditText(this).apply { setText("Spectral_Indices"); hint = "Output folder name"; setTextColor(uiText) }
-        panel.addView(TextView(this).apply { text = "OUTPUT PREFIX"; textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(8), 0, dp(2)) })
+        val outputName = EditText(this).apply { setText("Spectral_Indices"); hint = "Output folder name"; setTextColor(0xff17232e.toInt()); setHintTextColor(0xff667788.toInt()); setBackground(rounded(0xfff4f6f8.toInt(), dp(5))) }
+        panel.addView(TextView(this).apply { text = "OUTPUT PREFIX"; textSize = 10f; setTextColor(0xff526579.toInt()); setPadding(0, dp(8), 0, dp(2)) })
         panel.addView(outputName)
         AlertDialog.Builder(this).setTitle("NDI Calculation").setView(scroll)
             .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
