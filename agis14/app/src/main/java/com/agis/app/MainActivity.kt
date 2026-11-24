@@ -2867,6 +2867,8 @@ class MainActivity : Activity() {
     }
 
     private fun zoomRaster(raster: GisRasterLayer) {
+        // Reset the adaptive-render baseline so the fitted raster extent becomes zoom level zero.
+        raster.baseDisplayZoom = Double.NaN
         val north = maxOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
         val south = minOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
         val east = maxOf(raster.topLeftLon, raster.topRightLon, raster.bottomRightLon, raster.bottomLeftLon)
