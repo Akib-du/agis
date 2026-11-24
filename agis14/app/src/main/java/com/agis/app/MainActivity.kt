@@ -1893,7 +1893,7 @@ class MainActivity : Activity() {
 
     private fun importRaster(file: File, displayName: String) {
         if (!GdalEngine.available) { message("Raster display requires the native GDAL engine.\n\n${GdalEngine.status()}"); return }
-        status.text = "Rendering raster preview with GDAL…"
+        status.text = "Preparing on-demand raster tiles with GDAL…"
         showToolProgress("Loading raster layer")
         Thread {
             try {
@@ -1916,7 +1916,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     rasters.add(overlay); render(); refresh()
                     zoomRaster(overlay)
-                    status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
+                    status.text = "Raster tile layer ready • XYZ on-demand • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
                     hideToolProgress()
                 }
             } catch (e: Exception) {
