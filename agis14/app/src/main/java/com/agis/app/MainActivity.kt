@@ -45,6 +45,7 @@ import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
+import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.geojson.FeatureCollection
 import org.locationtech.jts.geom.Geometry
 import org.locationtech.jts.geom.GeometryFactory
@@ -2135,12 +2136,12 @@ class MainActivity : Activity() {
         val suffix = raster.pngPath.hashCode().toUInt().toString(16)
         val sourceId = "agis_raster_source_${raster.id}_$suffix"
         val layerId = "agis_raster_layer_${raster.id}_$suffix"
-        val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return
-        val quad = LatLngQuad(
-            LatLng(raster.topLeftLat, raster.topLeftLon), LatLng(raster.topRightLat, raster.topRightLon),
-            LatLng(raster.bottomRightLat, raster.bottomRightLon), LatLng(raster.bottomLeftLat, raster.bottomLeftLon)
-        )
-        style.addSource(ImageSource(sourceId, quad, bitmap))
+        val tileJsonUrl = RasterTileServer.register(this, raster)
+        val tileSource = RasterSource(sourceId, tileJsonUrl, 256).apply {
+            isVolatile = false
+            maxOverscaleFactorForParentTiles = 4
+        }
+        style.addSource(tileSource)
         style.addLayer(RasterLayer(layerId, sourceId))
         rasterStyleIds[raster.id] = sourceId to layerId
     }
