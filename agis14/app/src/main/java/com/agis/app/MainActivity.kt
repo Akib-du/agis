@@ -2840,7 +2840,7 @@ class MainActivity : Activity() {
                     GdalEngine.renderRaster(
                         raster.sourcePath, output.absolutePath, raster.band, raster.renderer,
                         raster.colorRamp, raster.reverseRamp, raster.customColorRamp, raster.classCount,
-                        targetDimension
+                        targetDimension, raster.redBand, raster.greenBand, raster.blueBand
                     )
                     runOnUiThread {
                         raster.isRenderingHigherResolution = false
@@ -3566,6 +3566,19 @@ class MainActivity : Activity() {
         val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
         val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val channelOptions = (1..bandCount.coerceAtLeast(1)).map { "Band $it" }
+        val redChannel = spinner("RED CHANNEL", channelOptions, raster.redBand - 1)
+        val greenChannel = spinner("GREEN CHANNEL", channelOptions, raster.greenBand - 1)
+        val blueChannel = spinner("BLUE CHANNEL", channelOptions, raster.blueBand - 1)
+        fun updateRgbControls() {
+            val show = renderer.selectedItemPosition == 0
+            listOf(redChannel, greenChannel, blueChannel).forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
+        }
+        renderer.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateRgbControls() }
+        }
+        updateRgbControls()
         val classes=spinner("CLASSES", listOf("3","5","7","9","12"), listOf(3,5,7,9,12).indexOf(raster.classCount).let { if(it < 0) 1 else it })
         val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
         val predefinedRasterRamps = listOf(
@@ -3647,20 +3660,23 @@ class MainActivity : Activity() {
                 val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
                 val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
+                val newRedBand = redChannel.selectedItemPosition + 1
+                val newGreenBand = greenChannel.selectedItemPosition + 1
+                val newBlueBand = blueChannel.selectedItemPosition + 1
                 dialog.dismiss(); status.text="Applying raster symbology…"
                 showToolProgress("Applying raster symbology")
                 Thread {
                     try {
                         val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount, raster.renderMaxDimension))
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount, raster.renderMaxDimension, newRedBand, newGreenBand, newBlueBand))
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
+                        raster.renderer=newRenderer; raster.band=newBand; raster.redBand=newRedBand; raster.greenBand=newGreenBand; raster.blueBand=newBlueBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
                         runOnUiThread {
                             render()
                             refresh()
-                            status.text="${raster.name} • ${listOf("Multiband RGB","Singleband pseudocolor","Singleband grayscale","Classified equal interval")[newRenderer]} • Band $newBand • ${ramps[newRamp]}"
+                            status.text="${raster.name} • ${listOf("RGB $newRedBand-$newGreenBand-$newBlueBand","Singleband pseudocolor","Singleband grayscale","Classified equal interval")[newRenderer]} • ${ramps[newRamp]}"
                             hideToolProgress()
                             if (renderInfo.optInt("width") <= 0) message("Symbology generated, but GDAL returned unusual preview dimensions.")
                             if (oldPreview.startsWith(cacheDir.absolutePath) && oldPreview != styledPreview.absolutePath) File(oldPreview).delete()
@@ -3668,7 +3684,7 @@ class MainActivity : Activity() {
                     } catch(e:Exception){runOnUiThread{hideToolProgress();message("Could not apply raster symbology:\n${e.message}")}}
                 }.start()
             }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);ramp.setSelection(0);reverse.isChecked=false }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(0);band.setSelection(0);redChannel.setSelection(0);greenChannel.setSelection(minOf(1, channelOptions.lastIndex));blueChannel.setSelection(minOf(2, channelOptions.lastIndex));ramp.setSelection(0);reverse.isChecked=false }
         }
         updateClassBreakPreview()
         dialog.show()
