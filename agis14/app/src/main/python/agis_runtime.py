@@ -522,6 +522,111 @@ def export_vector_geojson(geojson_text, layer_name, output_dir, output_format):
     raise ValueError("Unknown vector export format")
 
 
+
+def overwrite_vector_layer(source_path, layer_name, geojson_text):
+    """Replace features in an existing OGR layer while retaining its field schema."""
+    import json
+    from osgeo import ogr, osr
+
+    dataset = ogr.Open(source_path, 1)
+    if dataset is None:
+        raise RuntimeError("The source dataset cannot be opened for update by this GDAL driver.")
+    layer = dataset.GetLayerByName(layer_name) if layer_name else None
+    if layer is None:
+        layer = dataset.GetLayer(0)
+    if layer is None:
+        dataset = None
+        raise RuntimeError("The requested source layer was not found.")
+
+    payload = json.loads(geojson_text)
+    features = payload.get("features", [])
+    if payload.get("type") == "Feature":
+        features = [payload]
+
+    # Preserve the existing schema and add newly introduced attributes as text fields.
+    definition = layer.GetLayerDefn()
+    existing = {definition.GetFieldDefn(i).GetNameRef() for i in range(definition.GetFieldCount())}
+    keys = []
+    for item in features:
+        for key in (item.get("properties") or {}).keys():
+            if key not in keys:
+                keys.append(key)
+    for key in keys:
+        if key not in existing:
+            if source_path.lower().endswith(".shp") and len(key) > 10:
+                dataset = None
+                raise RuntimeError("Shapefile field names are limited to 10 characters: " + key)
+            field = ogr.FieldDefn(key, ogr.OFTString)
+            if layer.CreateField(field) != 0:
+                dataset = None
+                raise RuntimeError("Could not add source field: " + key)
+    definition = layer.GetLayerDefn()
+
+    # Map display geometries are WGS84; transform them back to the source layer CRS.
+    target_srs = layer.GetSpatialRef()
+    source_srs = osr.SpatialReference()
+    source_srs.ImportFromEPSG(4326)
+    transform = None
+    if target_srs is not None and not bool(target_srs.IsSame(source_srs)):
+        transform = osr.CoordinateTransformation(source_srs, target_srs)
+
+    layer.ResetReading()
+    old_fids = []
+    feature = layer.GetNextFeature()
+    while feature is not None:
+        old_fids.append(feature.GetFID())
+        feature = layer.GetNextFeature()
+    for fid in old_fids:
+        if layer.DeleteFeature(fid) != 0:
+            dataset = None
+            raise RuntimeError("Could not delete an existing source feature (FID " + str(fid) + ").")
+
+    for item in features:
+        geometry_json = item.get("geometry")
+        if not geometry_json:
+            continue
+        geometry = ogr.CreateGeometryFromJson(json.dumps(geometry_json))
+        if geometry is None:
+            dataset = None
+            raise RuntimeError("GDAL could not parse an edited feature geometry.")
+        if transform is not None and geometry.Transform(transform) != 0:
+            dataset = None
+            raise RuntimeError("Could not transform an edited geometry to the source CRS.")
+        output_feature = ogr.Feature(definition)
+        output_feature.SetGeometry(geometry)
+        properties = item.get("properties") or {}
+        for key, value in properties.items():
+            if value is not None and definition.GetFieldIndex(key) >= 0:
+                output_feature.SetField(key, str(value))
+        if layer.CreateFeature(output_feature) != 0:
+            output_feature = None
+            dataset = None
+            raise RuntimeError("GDAL failed while writing an edited feature.")
+        output_feature = None
+
+    layer.SyncToDisk()
+    dataset.FlushCache()
+    written = len(features)
+    dataset = None
+    return "Updated " + str(written) + " feature(s) in " + layer_name
+
+
+def zip_vector_folder(folder_path, output_path):
+    """Create a fast ZIP of a complete extracted source dataset folder."""
+    import os
+    import zipfile
+    if not os.path.isdir(folder_path):
+        raise RuntimeError("The extracted source folder is no longer available.")
+    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for root, _, files in os.walk(folder_path):
+            for name in files:
+                path = os.path.join(root, name)
+                archive.write(path, os.path.relpath(path, folder_path))
+    if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+        raise RuntimeError("Could not package the updated Shapefile source.")
+    return output_path
+
+
 def raster_clip_bounds(input_path, output_path, min_x, min_y, max_x, max_y):
     import rasterio
     from rasterio.windows import from_bounds
