@@ -330,7 +330,6 @@ class MainActivity : Activity() {
         mapView.getMapAsync { m ->
             map = m
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
-                m.addOnCameraIdleListener { refreshRasterResolutionForZoom() }
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
                 importSharedRasterIfPending()
