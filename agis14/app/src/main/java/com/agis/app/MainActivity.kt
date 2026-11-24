@@ -132,6 +132,7 @@ class MainActivity : Activity() {
     private var trainingDrawingActive: Boolean = false
     private var pendingSignatureText: String? = null
     private val signatureSaveCode = 29
+    private val offlineBasemapCode = 30
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -579,6 +580,14 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(title).setItems(items.toTypedArray()) { _, index -> action(index) }.show()
     }
 
+    private fun openOfflineBasemap() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.sqlite3", "application/octet-stream"))
+        }, offlineBasemapCode)
+    }
+
     private fun setBasemap(choice: String) {
         currentBasemap = choice
         map?.setStyle(Style.Builder().fromJson(basemapStyle(choice))) { render() }
@@ -600,14 +609,14 @@ class MainActivity : Activity() {
     }
 
     private fun mapMenu() = menu("Map", listOf(
-        "OpenStreetMap basemap", "Satellite imagery", "No basemap", "Identify feature",
+        "OpenStreetMap basemap", "Satellite imagery", "Offline MBTiles basemap…", "No basemap", "Identify feature",
         "Select and edit feature", "Add placemark", "Go to My location", "Map properties", "GDAL engine status", "Python GIS runtime status"
     )) {
         when (it) {
-            0 -> setBasemap("OpenStreetMap"); 1 -> setBasemap("Satellite imagery"); 2 -> setBasemap("None")
-            3 -> { mode = "Identify"; status.text = "Tap a feature to identify" }
-            4 -> { mode = "Select"; status.text = "Tap a feature to select and edit" }
-            5 -> placemarkMenu(); 6 -> currentLocation(); 7 -> mapProperties(); 8 -> message(GdalEngine.status()); 9 -> message(PythonEngine.numpyStatus(this))
+            0 -> setBasemap("OpenStreetMap"); 1 -> setBasemap("Satellite imagery"); 2 -> openOfflineBasemap(); 3 -> setBasemap("None")
+            4 -> { mode = "Identify"; status.text = "Tap a feature to identify" }
+            5 -> { mode = "Select"; status.text = "Tap a feature to select and edit" }
+            6 -> placemarkMenu(); 7 -> currentLocation(); 8 -> mapProperties(); 9 -> message(GdalEngine.status()); 10 -> message(PythonEngine.numpyStatus(this))
         }
     }
 
@@ -1300,6 +1309,14 @@ class MainActivity : Activity() {
                 rasterSaveCode -> { val source = pendingRasterOutput ?: error("Raster output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Raster output saved: ${displayName(uri)}"; pendingRasterOutput = null }
                 signatureSaveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingSignatureText ?: "{}").toByteArray(Charsets.UTF_8)) }; pendingSignatureText = null; status.text = "Training signature JSON exported: ${displayName(uri)}" }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
+                offlineBasemapCode -> {
+                    val name = displayName(uri)
+                    val local = copyUriToCache(uri, name)
+                    val style = OfflineBasemapServer.load(this, local)
+                    currentBasemap = "Offline MBTiles"
+                    map?.setStyle(Style.Builder().fromJson(style)) { render() }
+                    status.text = "Offline basemap loaded • $name"
+                }
                 openCode -> {
                     runCatching {
                         val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
