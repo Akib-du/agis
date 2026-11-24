@@ -30,35 +30,99 @@ class LayoutActivity : Activity() {
         header.addView(toolButton("Export PNG") { export() })
         root.addView(header)
 
-        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 2, 4, 2); setBackgroundColor(0xff243647.toInt()) }
+        val ribbonHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xff243647.toInt())
+        }
+        val tabStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(4, 3, 4, 0)
+            setBackgroundColor(0xff172b3b.toInt())
+        }
+        val ribbonScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            fillViewport = true
+        }
+        val ribbonContent = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(3, 2, 3, 3)
+        }
+        ribbonScroll.addView(ribbonContent)
         fun ribbonGroup(title: String, entries: List<Pair<String, () -> Unit>>) {
-            val group = LinearLayout(this@LayoutActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 0, 4, 0) }
-            group.addView(TextView(this@LayoutActivity).apply { text = title; textSize = 10f; setTextColor(0xffa9c4d8.toInt()); setPadding(7, 2, 7, 0) })
+            val group = LinearLayout(this@LayoutActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(5, 0, 5, 0)
+            }
             val row = LinearLayout(this@LayoutActivity).apply { orientation = LinearLayout.HORIZONTAL }
             entries.forEach { (label, action) -> row.addView(toolButton(label, action)) }
-            group.addView(row); ribbon.addView(group)
+            group.addView(row)
+            group.addView(TextView(this@LayoutActivity).apply {
+                text = title.uppercase(Locale.ROOT)
+                textSize = 9f
+                gravity = Gravity.CENTER
+                setTextColor(0xffa9c4d8.toInt())
+                setPadding(2, 1, 2, 0)
+            })
+            ribbonContent.addView(group)
         }
-        val ribbonScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        ribbonGroup("INSERT", listOf(
-            "Map Frame" to { addItem("Map Frame") }, "Legend" to { addItem("Legend") },
-            "North Arrow" to { addItem("North Arrow") }, "Scale Bar" to { addItem("Scale Bar") },
-            "Title" to { addItem("Text"); items.lastOrNull()?.text = "Map Title"; page.invalidate() },
-            "Text" to { addItem("Text") }, "Picture" to { addItem("Picture") },
-            "Shape" to { addItem("Symbol") }, "Table Frame" to { addItem("Table") },
-            "Grid" to { configureGrid() }, "Dynamic Text" to { addItem("Text"); items.lastOrNull()?.text = "Dynamic Text"; page.invalidate() }
-        ))
-        ribbonGroup("LAYOUT", listOf(
-            "Explore" to { toast("Drag the page to pan; pinch to zoom") },
-            "Activate Map Frame" to { items.firstOrNull { it.type == "Map Frame" }?.let { page.select(it); editSelected() } },
-            "Page Setup" to { configurePageSetup() }, "Guides / Rulers" to { configurePageSetup() },
-            "Export Layout" to { export() }
-        ))
-        ribbonGroup("GRAPHICS & TEXT", listOf(
-            "Rectangle" to { addItem("Rectangle") }, "Circle" to { addItem("Circle") },
-            "Line" to { addItem("Line") }, "Polygon" to { addItem("Polygon") },
-            "Properties" to { editSelected() }, "Arrange" to { editSelected() }, "Delete" to { deleteSelected() }
-        ))
-        ribbonScroll.addView(ribbon); root.addView(ribbonScroll)
+        val tabButtons = linkedMapOf<String, TextView>()
+        fun renderRibbon(tab: String) {
+            ribbonContent.removeAllViews()
+            tabButtons.forEach { (name, button) ->
+                button.setTextColor(if (name == tab) Color.WHITE else 0xffb8c9d8.toInt())
+                button.setBackgroundColor(if (name == tab) 0xff356b9a.toInt() else Color.TRANSPARENT)
+            }
+            when (tab) {
+                "Insert" -> {
+                    ribbonGroup("Map", listOf(
+                        "Map Frame" to { addItem("Map Frame") }, "Legend" to { addItem("Legend") },
+                        "North Arrow" to { addItem("North Arrow") }, "Scale Bar" to { addItem("Scale Bar") }
+                    ))
+                    ribbonGroup("Elements", listOf(
+                        "Title" to { addItem("Text"); items.lastOrNull()?.text = "Map Title"; page.invalidate() },
+                        "Text" to { addItem("Text") }, "Picture" to { addItem("Picture") },
+                        "Shape" to { addItem("Symbol") }, "Table" to { addItem("Table") },
+                        "Grid" to { configureGrid() }, "Dynamic Text" to { addItem("Text"); items.lastOrNull()?.text = "Dynamic Text"; page.invalidate() }
+                    ))
+                }
+                "Layout" -> {
+                    ribbonGroup("Navigation", listOf(
+                        "Explore" to { toast("Drag the page to pan; pinch to zoom") },
+                        "Activate Map" to { items.firstOrNull { it.type == "Map Frame" }?.let { page.select(it); editSelected() } }
+                    ))
+                    ribbonGroup("Page", listOf(
+                        "Page Setup" to { configurePageSetup() }, "Guides / Rulers" to { configurePageSetup() },
+                        "Export Layout" to { export() }
+                    ))
+                }
+                "Graphics & Text" -> {
+                    ribbonGroup("Draw", listOf(
+                        "Rectangle" to { addItem("Rectangle") }, "Circle" to { addItem("Circle") },
+                        "Line" to { addItem("Line") }, "Polygon" to { addItem("Polygon") }
+                    ))
+                    ribbonGroup("Arrange", listOf(
+                        "Properties" to { editSelected() }, "Arrange" to { editSelected() },
+                        "Delete" to { deleteSelected() }
+                    ))
+                }
+            }
+        }
+        listOf("Insert", "Layout", "Graphics & Text").forEach { tab ->
+            val button = TextView(this).apply {
+                text = tab
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(13, 9, 13, 9)
+                setTextColor(0xffb8c9d8.toInt())
+                setOnClickListener { renderRibbon(tab) }
+            }
+            tabButtons[tab] = button
+            tabStrip.addView(button)
+        }
+        ribbonHost.addView(tabStrip)
+        ribbonHost.addView(ribbonScroll)
+        root.addView(ribbonHost)
+        renderRibbon("Insert")
 
         page = LayoutPage(this, items)
         page.onSelectionChanged = { updateSelectionLabel() }
