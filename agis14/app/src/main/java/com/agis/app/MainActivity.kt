@@ -3759,7 +3759,7 @@ class MainActivity : Activity() {
         panel.addView(TextView(this).apply { text = "INPUT BAND MAPPING"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()) })
         bandNames.forEach { band ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            row.addView(TextView(this).apply { text = band; textSize = 11f; setTextColor(uiText) }, LinearLayout.LayoutParams(dp(68), -2))
+            row.addView(TextView(this).apply { text = band; textSize = 11f; setTypeface(null, 1); setTextColor(0xff263746.toInt()) }, LinearLayout.LayoutParams(dp(68), -2))
             val spinnerItems = listOf("— Not assigned —") + available.map { it.name }
             val spinnerAdapter = object : ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_item, spinnerItems
@@ -3782,6 +3782,20 @@ class MainActivity : Activity() {
                 background = rounded(0xfff4f6f8.toInt(), dp(5))
             }
             selectors[band] = spinner
+            val normalizedNames = available.map { it.name.lowercase().replace(Regex("[^a-z0-9]+"), " ") }
+            val aliases = when (band) {
+                "Blue" -> listOf("blue", "band 2", "b2")
+                "Green" -> listOf("green", "band 3", "b3")
+                "Red" -> listOf("red", "band 4", "b4")
+                "RedEdge" -> listOf("rededge", "red edge", "band 5", "b5")
+                "NIR" -> listOf("nir", "near infrared", "band 8", "band 8a", "b8")
+                "SWIR1" -> listOf("swir1", "swir 1", "band 11", "b11")
+                else -> listOf("swir2", "swir 2", "band 12", "b12")
+            }
+            val autoMatch = normalizedNames.indexOfFirst { name ->
+                aliases.any { alias -> name.contains(alias) }
+            }
+            if (autoMatch >= 0) spinner.setSelection(autoMatch + 1)
             row.addView(spinner, LinearLayout.LayoutParams(0, dp(42), 1f))
             val bandNo = EditText(this).apply {
                 setText("1"); hint = "Band"; textSize = 11f; inputType = android.text.InputType.TYPE_CLASS_NUMBER
