@@ -1270,10 +1270,15 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
         # RGB requires three physical bands. For single/two-band rasters, safely
         # render the selected band as grayscale even if the saved style says RGB.
         effective_renderer = int(renderer)
-        if effective_renderer == 0 and src.count < 3:
+        # A single-band raster is never an RGB source, regardless of a stale
+        # saved renderer configuration. Clamp the active band to the real dataset.
+        active_band = min(max(int(band), 1), src.count)
+        if src.count == 1:
+            effective_renderer = 2  # Single Band Gray
+        elif effective_renderer == 0 and src.count < 3:
             effective_renderer = 2
         rgb = [int(red_band), int(green_band), int(blue_band)]
-        selected = [int(band)] if effective_renderer in (1, 2, 3) else rgb
+        selected = [active_band] if effective_renderer in (1, 2, 3) else rgb
         if any(b < 1 or b > src.count for b in selected):
             raise ValueError("Selected display band is outside the raster band range.")
 
