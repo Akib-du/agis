@@ -3901,28 +3901,45 @@ class MainActivity : Activity() {
     }
 
     private fun geoprocessingCatalog(): List<Triple<String,String,String>> = listOf(
-        Triple("Data Management", "Merge", "Combine features from two vector layers."),
-        Triple("Data Management", "Append", "Append another layer's features to the active layer output."),
-        Triple("Data Management", "Reproject", "Transform vector coordinates between EPSG:4326 and EPSG:3857."),
-        Triple("Analysis Tools", "Buffer", "Create distance-based polygon buffers in metres."),
-        Triple("Analysis Tools", "Clip", "Extract input features inside a polygon mask."),
-        Triple("Analysis Tools", "Intersect", "Create overlapping geometries and combine input attributes."),
-        Triple("Analysis Tools", "Dissolve", "Combine features, optionally grouped by an attribute."),
-        Triple("Raster Analysis", "Raster Calculator", "Evaluate a raster band expression."),
-        Triple("Raster Analysis", "Reclassify", "Classify raster values using histogram or manual breaks."),
-        Triple("Raster Analysis", "Clip Raster", "Clip a raster using a vector layer or extent."),
-        Triple("Raster Analysis", "Resample Raster", "Change raster cell size."),
-        Triple("Raster Analysis", "Band Statistics", "Calculate raster band statistics."),
-        Triple("Raster Analysis", "NDI Calculation", "Calculate multiple spectral indices from selected raster bands."),
-        Triple("Raster Analysis", "Composite Raster", "Stack selected raster bands into one multiband GeoTIFF."),
-        Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygon features."),
+        Triple("Analysis Tools", "Buffer", "Create distance-based polygon buffers."),
+        Triple("Analysis Tools", "Clip", "Extract features inside a polygon mask."),
+        Triple("Analysis Tools", "Intersect", "Create overlapping features and transfer attributes."),
+        Triple("Analysis Tools", "Union", "Overlay polygon layers and preserve all areas."),
+        Triple("Analysis Tools", "Erase", "Remove areas covered by an erase layer."),
+        Triple("Analysis Tools", "Identity", "Split input features and transfer overlay attributes."),
+        Triple("Analysis Tools", "Dissolve", "Merge features by an optional attribute."),
+        Triple("Analysis Tools", "Spatial Join", "Transfer attributes from intersecting features."),
+        Triple("Analysis Tools", "Near", "Calculate nearest feature ID and distance."),
+        Triple("Analysis Tools", "Merge", "Combine features from two vector layers."),
+        Triple("Spatial Analyst", "Raster Calculator", "Evaluate raster map algebra expressions."),
+        Triple("Spatial Analyst", "Reclassify", "Reclassify raster values using histogram or manual breaks."),
+        Triple("Spatial Analyst", "Euclidean Distance", "Calculate straight-line distance from source cells."),
+        Triple("Spatial Analyst", "Slope", "Calculate terrain slope from an elevation raster."),
+        Triple("Spatial Analyst", "Aspect", "Calculate terrain aspect from an elevation raster."),
+        Triple("Spatial Analyst", "Hillshade", "Create shaded relief from an elevation raster."),
+        Triple("Spatial Analyst", "Focal Statistics", "Calculate moving-window raster statistics."),
+        Triple("Spatial Analyst", "Zonal Statistics", "Summarize raster values by polygon zones."),
+        Triple("Data Management", "Project", "Transform vector coordinates to a target CRS."),
+        Triple("Data Management", "Define Projection", "Assign a CRS to data with unknown projection."),
+        Triple("Data Management", "Add Field", "Add a typed attribute field."),
+        Triple("Data Management", "Calculate Geometry Attributes", "Calculate area, length and coordinates."),
+        Triple("Data Management", "Repair Geometry", "Check and repair invalid geometries."),
+        Triple("Data Management", "Append", "Append features to an existing layer."),
+        Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygons."),
         Triple("Conversion", "Polygon to Raster", "Rasterize vector features to GeoTIFF."),
         Triple("Conversion", "Raster Format Conversion", "Convert raster datasets to GeoTIFF, PNG, JPEG or VRT."),
-        Triple("Conversion", "Vector to Shapefile", "Export the active vector layer as a Shapefile package."),
-        Triple("Conversion", "Vector to FileGDB", "Export the active vector layer as a FileGDB package."),
-        Triple("Conversion", "Vector to GeoJSON", "Export the active vector layer to GeoJSON."),
-        Triple("Conversion", "Vector to KML", "Export the active vector layer to KML."),
-        Triple("Statistics", "Calculate Geometry", "View feature count and geometry/attribute information.")
+        Triple("Conversion", "Vector to Shapefile", "Export a Shapefile package."),
+        Triple("Conversion", "Vector to FileGDB", "Export a FileGDB package."),
+        Triple("Conversion", "Vector to GeoJSON", "Export GeoJSON."),
+        Triple("Conversion", "Vector to KML", "Export KML."),
+        Triple("Image Analyst", "NDI Calculation", "Calculate common multispectral indices."),
+        Triple("Image Analyst", "Composite Raster", "Stack selected raster bands into a multiband GeoTIFF."),
+        Triple("Image Analyst", "Calculate Statistics", "Calculate raster band statistics."),
+        Triple("Spatial Statistics", "Average Nearest Neighbor", "Measure point pattern spacing."),
+        Triple("Spatial Statistics", "Global Moran's I", "Measure global spatial autocorrelation."),
+        Triple("Spatial Statistics", "Hot Spot Analysis", "Identify statistically significant hot and cold spots."),
+        Triple("3D Analyst", "Viewshed", "Identify visible terrain cells from observer points."),
+        Triple("Network Analyst", "Route", "Network routing requires a routable network dataset.")
     )
 
     private fun runGeoprocessingTool(name: String) {
@@ -3930,9 +3947,14 @@ class MainActivity : Activity() {
             "Buffer" -> buffer()
             "Clip" -> clip()
             "Merge", "Append" -> merge()
-            "Reproject" -> reproject()
+            "Reproject", "Project" -> reproject()
             "Intersect" -> intersectLayers()
             "Dissolve" -> dissolveLayer()
+            "Union" -> showVectorProcessingDialog("Union", needsSecondInput = true, outputDefault = "Union_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.union(a,b) }
+            "Erase" -> showVectorProcessingDialog("Erase", needsSecondInput = true, outputDefault = "Erase_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.erase(a,b) }
+            "Identity" -> showVectorProcessingDialog("Identity", needsSecondInput = true, outputDefault = "Identity_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.identity(a,b) }
+            "Spatial Join" -> showVectorProcessingDialog("Spatial Join", needsSecondInput = true, outputDefault = "SpatialJoin_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.spatialJoin(a,b) }
+            "Near" -> showVectorProcessingDialog("Near", needsSecondInput = true, outputDefault = "Near_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.near(a,b) }
             "Raster Calculator" -> rasterToolbox()
             "Reclassify" -> rasterToolbox()
             "Clip Raster" -> rasterToolbox()
