@@ -3090,11 +3090,18 @@ class MainActivity : Activity() {
         var selectedBaseColor=if(isPoint) sym.pointColor else if(isPolygon) sym.fillColor else sym.lineColor
         var selectedOutlineColor=sym.outlineColor
         fun colorControl(title:String, initial:String, onChange:(String)->Unit):View {
+            var currentColor=initial
             val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
             row.addView(TextView(this).apply{text=title;textSize=12f;setTextColor(uiText)},LinearLayout.LayoutParams(0,dp(44),1f))
             val swatch=View(this).apply{background=rounded(Color.parseColor(initial),dp(7))}
             row.addView(swatch,LinearLayout.LayoutParams(dp(54),dp(34)).apply{rightMargin=dp(8)})
-            row.addView(smallButton("Color wheel") { showColorPalettePicker(initial) { color -> swatch.setBackgroundColor(Color.parseColor(color)); onChange(color) } })
+            row.addView(smallButton("Color wheel") {
+                showColorPalettePicker(currentColor) { color ->
+                    currentColor=color
+                    swatch.setBackgroundColor(Color.parseColor(color))
+                    onChange(color)
+                }
+            })
             return row
         }
         panel.addView(colorControl(if(isPoint) "Marker fill" else if(isPolygon) "Polygon fill" else "Line color",selectedBaseColor) { selectedBaseColor=it })
