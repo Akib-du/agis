@@ -2351,7 +2351,7 @@ class MainActivity : Activity() {
             setSelection(fields.indexOf(style.labelField).coerceAtLeast(0))
         }
         panel.addView(field, LinearLayout.LayoutParams(-1, dp(44)))
-        panel.addView(TextView(this).apply { text = "Font size"; setTextColor(uiText); textSize = 12f })
+        panel.addView(TextView(this).apply { text = "Font size"; setTextColor(labelPanelText); textSize = 12f })
         val size = SeekBar(this).apply { max = 28; progress = (style.labelSize - 8f).toInt().coerceIn(1, 28) }
         panel.addView(size)
         val paletteNames = listOf("Charcoal", "White", "Red", "Blue", "Green", "Purple", "Orange")
