@@ -433,9 +433,9 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
         if(reverse)t=1.0-t; t=std::max(0.0,std::min(1.0,t));
         int k=0; while(k<n-2 && t>stops[k+1].p) ++k;
         const double f=(t-stops[k].p)/(stops[k+1].p-stops[k].p);
-        return {{static_cast<unsigned char>(std::round(stops[k].r+f*(stops[k+1].r-stops[k].r)),
-                 static_cast<unsigned char>(std::round(stops[k].g+f*(stops[k+1].g-stops[k].g)),
-                 static_cast<unsigned char>(std::round(stops[k].b+f*(stops[k+1].b-stops[k].b))}};
+        return {{static_cast<unsigned char>(std::round(stops[k].r+f*(stops[k+1].r-stops[k].r))),
+                 static_cast<unsigned char>(std::round(stops[k].g+f*(stops[k+1].g-stops[k].g))),
+                 static_cast<unsigned char>(std::round(stops[k].b+f*(stops[k+1].b-stops[k].b)))}};
     };
     GDALDataset* rgba = memDriver->Create("", 256, 256, 4, GDT_Byte, nullptr);
     if (!rgba) { GDALClose(warped); GDALClose(src); return env->NewStringUTF("ERROR: Could not allocate RGBA tile."); }
