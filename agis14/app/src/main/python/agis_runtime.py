@@ -873,3 +873,310 @@ def raster_reclassify(input_path, output_path, method="equal", class_count=5, br
                     result[valid] = np.digitize(values[valid], class_breaks, right=True).astype(np.uint16) + 1
                 dst.write(result, 1, window=window)
     return output_path
+
+
+# ---- Spectral indices, raster stacking and supervised classification --------
+
+def calculate_spectral_indices(inputs_json, selected_json, output_dir):
+    """Calculate any requested spectral indices from user-mapped input bands.
+
+    inputs_json maps Blue/Green/Red/RedEdge/NIR/SWIR1/SWIR2 to
+    {"path": raster_path, "band": 1-based band number}.
+    Every output is aligned to the NIR raster grid.
+    """
+    import json
+    import os
+    from contextlib import ExitStack
+    import rasterio
+    from rasterio.vrt import WarpedVRT
+    from rasterio.enums import Resampling
+
+    inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else dict(inputs_json)
+    selected = json.loads(selected_json) if isinstance(selected_json, str) else list(selected_json)
+    if not inputs or not selected:
+        raise ValueError("Select at least one spectral band input and one index.")
+    formulas = {
+        "NDVI": ({"NIR", "Red"}, lambda b: (b["NIR"] - b["Red"]) / (b["NIR"] + b["Red"])),
+        "NDBI": ({"SWIR1", "NIR"}, lambda b: (b["SWIR1"] - b["NIR"]) / (b["SWIR1"] + b["NIR"])),
+        "NDMI": ({"NIR", "SWIR1"}, lambda b: (b["NIR"] - b["SWIR1"]) / (b["NIR"] + b["SWIR1"])),
+        "NDWI": ({"Green", "NIR"}, lambda b: (b["Green"] - b["NIR"]) / (b["Green"] + b["NIR"])),
+        "MNDWI": ({"Green", "SWIR1"}, lambda b: (b["Green"] - b["SWIR1"]) / (b["Green"] + b["SWIR1"])),
+        "BSI": ({"SWIR1", "Red", "NIR", "Blue"}, lambda b: ((b["SWIR1"] + b["Red"]) - (b["NIR"] + b["Blue"])) / ((b["SWIR1"] + b["Red"]) + (b["NIR"] + b["Blue"]))),
+        "EVI": ({"NIR", "Red", "Blue"}, lambda b: 2.5 * (b["NIR"] - b["Red"]) / (b["NIR"] + 6.0*b["Red"] - 7.5*b["Blue"] + 1.0)),
+        "SAVI": ({"NIR", "Red"}, lambda b: 1.5 * (b["NIR"] - b["Red"]) / (b["NIR"] + b["Red"] + 0.5)),
+        "GNDVI": ({"NIR", "Green"}, lambda b: (b["NIR"] - b["Green"]) / (b["NIR"] + b["Green"])),
+        "NDRE": ({"NIR", "RedEdge"}, lambda b: (b["NIR"] - b["RedEdge"]) / (b["NIR"] + b["RedEdge"])),
+        "NBR": ({"NIR", "SWIR2"}, lambda b: (b["NIR"] - b["SWIR2"]) / (b["NIR"] + b["SWIR2"])),
+        "NDSI": ({"Green", "SWIR1"}, lambda b: (b["Green"] - b["SWIR1"]) / (b["Green"] + b["SWIR1"])),
+        "UI": ({"SWIR2", "NIR"}, lambda b: (b["SWIR2"] - b["NIR"]) / (b["SWIR2"] + b["NIR"])),
+        "NDTI": ({"SWIR1", "SWIR2"}, lambda b: (b["SWIR1"] - b["SWIR2"]) / (b["SWIR1"] + b["SWIR2"])),
+    }
+    unknown = [name for name in selected if name not in formulas]
+    if unknown:
+        raise ValueError("Unknown index: " + ", ".join(unknown))
+    needed = set().union(*(formulas[name][0] for name in selected))
+    missing = sorted(needed - set(inputs))
+    if missing:
+        raise ValueError("Assign input rasters for: " + ", ".join(missing))
+    os.makedirs(output_dir, exist_ok=True)
+    ref_key = "NIR" if "NIR" in inputs else next(iter(inputs))
+    outputs = []
+    with ExitStack() as stack:
+        datasets = {}
+        for key, item in inputs.items():
+            ds = stack.enter_context(rasterio.open(item["path"]))
+            band = int(item.get("band", 1))
+            if band < 1 or band > ds.count:
+                raise ValueError(f"{key} band {band} is outside its raster band count ({ds.count}).")
+            datasets[key] = (ds, band)
+        reference, _ = datasets[ref_key]
+        if reference.crs is None:
+            raise ValueError("Reference raster must have a defined CRS.")
+        arrays = {}
+        valid = None
+        for key in needed:
+            ds, band = datasets[key]
+            vrt = stack.enter_context(WarpedVRT(ds, crs=reference.crs,
+                transform=reference.transform, width=reference.width,
+                height=reference.height, resampling=Resampling.bilinear))
+            data = vrt.read(band, masked=True).astype("float32").filled(np.nan)
+            arrays[key] = data
+            mask = np.isfinite(data)
+            valid = mask if valid is None else (valid & mask)
+        profile = reference.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="float32", nodata=-9999.0,
+                       compress="deflate", tiled=True)
+        for name in selected:
+            required, formula = formulas[name]
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                result = formula(arrays)
+            result = np.asarray(result, dtype="float32")
+            good = valid & np.isfinite(result)
+            out = np.where(good, result, -9999.0).astype("float32")
+            target = os.path.join(output_dir, name + ".tif")
+            with rasterio.open(target, "w", **profile) as dst:
+                dst.write(out, 1)
+                dst.set_band_description(1, name)
+                dst.update_tags(index=name, formula="spectral index")
+            outputs.append({"index": name, "path": target})
+    return {"outputs": outputs, "count": len(outputs)}
+
+
+def raster_composite_stack(inputs_json, output_path, resampling="bilinear"):
+    """Stack any number of selected raster bands into one aligned multiband GeoTIFF."""
+    import json
+    from contextlib import ExitStack
+    import rasterio
+    from rasterio.vrt import WarpedVRT
+    from rasterio.enums import Resampling
+
+    inputs = json.loads(inputs_json) if isinstance(inputs_json, str) else list(inputs_json)
+    if len(inputs) < 2:
+        raise ValueError("Select at least two raster bands to create a composite stack.")
+    method = {"nearest": Resampling.nearest, "cubic": Resampling.cubic}.get(resampling, Resampling.bilinear)
+    with ExitStack() as stack:
+        opened = []
+        for item in inputs:
+            ds = stack.enter_context(rasterio.open(item["path"]))
+            band = int(item.get("band", 1))
+            if band < 1 or band > ds.count:
+                raise ValueError(f"Band {band} is outside {item['path']} band count ({ds.count}).")
+            opened.append((ds, band, str(item.get("name") or f"Band {len(opened)+1}")))
+        reference = opened[0][0]
+        if reference.crs is None:
+            raise ValueError("The first raster must have a defined CRS.")
+        profile = reference.profile.copy()
+        profile.update(driver="GTiff", count=len(opened), compress="deflate", tiled=True)
+        with rasterio.open(output_path, "w", **profile) as dst:
+            for i, (ds, band, label) in enumerate(opened, 1):
+                if i == 1:
+                    data = ds.read(band)
+                else:
+                    vrt = stack.enter_context(WarpedVRT(ds, crs=reference.crs,
+                        transform=reference.transform, width=reference.width,
+                        height=reference.height, resampling=method))
+                    data = vrt.read(band)
+                dst.write(data, i)
+                dst.set_band_description(i, label)
+    return {"output": output_path, "bands": len(opened),
+            "band_names": [item[2] for item in opened]}
+
+
+def supervised_classification(raster_path, training_geojson, class_field, method, output_path):
+    """Classify a multiband raster using polygon training features.
+
+    Random Forest uses a small NumPy CART forest; SVM uses one-vs-rest linear
+    hinge-loss SGD; Maximum Likelihood uses class Gaussian distributions.
+    """
+    import json
+    import random
+    import rasterio
+    from rasterio.features import geometry_mask
+    from rasterio.warp import transform_geom
+
+    geo = json.loads(training_geojson) if isinstance(training_geojson, str) else training_geojson
+    features = geo.get("features", [])
+    if not features:
+        raise ValueError("Training sample layer contains no polygon features.")
+    with rasterio.open(raster_path) as src:
+        if src.crs is None:
+            raise ValueError("Input imagery must have a defined CRS.")
+        if src.count < 1:
+            raise ValueError("Input imagery has no bands.")
+        samples, labels = [], []
+        for feature in features:
+            props = feature.get("properties") or {}
+            label = str(props.get(class_field, "")).strip()
+            geom = feature.get("geometry")
+            if not label or not geom or geom.get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            projected = transform_geom("EPSG:4326", src.crs, geom, precision=-1) if src.crs.to_string() != "EPSG:4326" else geom
+            mask = geometry_mask([projected], out_shape=(src.height, src.width),
+                                  transform=src.transform, invert=True, all_touched=False)
+            if not np.any(mask):
+                continue
+            pixels = src.read()[:, mask].T.astype("float32")
+            if src.nodata is not None:
+                valid = np.all(pixels != src.nodata, axis=1)
+                pixels = pixels[valid]
+            pixels = pixels[np.all(np.isfinite(pixels), axis=1)]
+            if len(pixels):
+                if len(pixels) > 15000:
+                    idx = np.random.default_rng(7).choice(len(pixels), 15000, replace=False)
+                    pixels = pixels[idx]
+                samples.append(pixels)
+                labels.extend([label] * len(pixels))
+        if not samples:
+            raise ValueError("No raster pixels found inside polygon training samples. Check sample CRS and overlap.")
+        X = np.vstack(samples).astype("float64")
+        class_names = sorted(set(labels))
+        if len(class_names) < 2:
+            raise ValueError("At least two training classes are required.")
+        y = np.asarray([class_names.index(v) for v in labels], dtype="int32")
+        if len(X) > 100000:
+            keep = np.random.default_rng(11).choice(len(X), 100000, replace=False)
+            X, y = X[keep], y[keep]
+        means = X.mean(axis=0)
+        scales = X.std(axis=0)
+        scales[scales == 0] = 1.0
+        Z = (X - means) / scales
+        rows, cols = src.height, src.width
+        profile = src.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="uint16", nodata=0,
+                       compress="deflate", tiled=True)
+
+        def predict_maximum_likelihood(test):
+            scores = []
+            for cls in range(len(class_names)):
+                group = Z[y == cls]
+                mu = group.mean(axis=0)
+                cov = np.cov(group, rowvar=False) if len(group) > 1 else np.eye(Z.shape[1])
+                cov = np.atleast_2d(cov) + np.eye(Z.shape[1]) * 1e-5
+                inv = np.linalg.pinv(cov)
+                sign, logdet = np.linalg.slogdet(cov)
+                delta = test - mu
+                scores.append(-0.5 * (np.einsum("ij,jk,ik->i", delta, inv, delta) + (logdet if sign > 0 else 0)))
+            return np.argmax(np.stack(scores, axis=1), axis=1)
+
+        def train_svm():
+            weights = np.zeros((len(class_names), Z.shape[1]), dtype="float64")
+            bias = np.zeros(len(class_names), dtype="float64")
+            rng = np.random.default_rng(19)
+            for cls in range(len(class_names)):
+                target = np.where(y == cls, 1.0, -1.0)
+                w = np.zeros(Z.shape[1]); b = 0.0
+                for epoch in range(18):
+                    order = rng.permutation(len(Z))
+                    rate = 0.025 / (1.0 + epoch * 0.08)
+                    for ix in order:
+                        margin = target[ix] * (np.dot(w, Z[ix]) + b)
+                        w *= (1.0 - rate * 0.001)
+                        if margin < 1.0:
+                            w += rate * target[ix] * Z[ix]
+                            b += rate * target[ix]
+                weights[cls] = w; bias[cls] = b
+            return weights, bias
+
+        def train_forest():
+            rng = np.random.default_rng(23)
+            trees = []
+            feature_count = max(1, int(np.sqrt(Z.shape[1])))
+            def build(x, target, depth):
+                counts = np.bincount(target, minlength=len(class_names))
+                prediction = int(np.argmax(counts))
+                if depth >= 9 or len(target) < 12 or np.count_nonzero(counts) <= 1:
+                    return (prediction,)
+                best = None; best_gain = 0.0
+                parent = 1.0 - float(np.sum((counts / len(target)) ** 2))
+                for feat in rng.choice(Z.shape[1], feature_count, replace=False):
+                    vals = x[:, feat]
+                    if float(vals.max()) <= float(vals.min()):
+                        continue
+                    threshold = float(rng.uniform(np.quantile(vals, 0.15), np.quantile(vals, 0.85)))
+                    left = vals <= threshold; right = ~left
+                    if left.sum() < 4 or right.sum() < 4:
+                        continue
+                    def impurity(part):
+                        c = np.bincount(part, minlength=len(class_names)) / len(part)
+                        return 1.0 - float(np.sum(c*c))
+                    gain = parent - (left.sum()*impurity(target[left]) + right.sum()*impurity(target[right]))/len(target)
+                    if gain > best_gain:
+                        best_gain = gain; best = (int(feat), threshold, left, right)
+                if best is None:
+                    return (prediction,)
+                feat, threshold, left, right = best
+                return (feat, threshold, build(x[left], target[left], depth+1), build(x[right], target[right], depth+1))
+            for _ in range(12):
+                ids = rng.integers(0, len(Z), size=len(Z))
+                trees.append(build(Z[ids], y[ids], 0))
+            return trees
+        normalized_method = method.strip().lower()
+        if normalized_method in ("random forest", "randomforest", "rf"):
+            model = train_forest()
+        elif normalized_method in ("svm", "support vector machine"):
+            model = train_svm()
+        elif normalized_method in ("maximum likelihood", "maximum_likelihood", "ml"):
+            model = None
+        else:
+            raise ValueError("Choose Random Forest, Support Vector Machine (SVM), or Maximum Likelihood.")
+
+        with rasterio.open(output_path, "w", **profile) as dst:
+            block = 256
+            for row in range(0, rows, block):
+                height = min(block, rows-row)
+                data = src.read(window=((row, row+height), (0, cols))).astype("float64")
+                cube = data.reshape(src.count, -1).T
+                valid = np.all(np.isfinite(cube), axis=1)
+                if src.nodata is not None:
+                    valid &= np.all(cube != src.nodata, axis=1)
+                scaled = (cube - means) / scales
+                prediction = np.zeros(len(cube), dtype="uint16")
+                indexes = np.where(valid)[0]
+                if len(indexes):
+                    test = scaled[indexes]
+                    if normalized_method in ("maximum likelihood", "maximum_likelihood", "ml"):
+                        cls_pred = predict_maximum_likelihood(test)
+                    elif normalized_method in ("svm", "support vector machine"):
+                        weights, bias = model
+                        cls_pred = np.argmax(test @ weights.T + bias, axis=1)
+                    else:
+                        votes = np.zeros((len(test), len(class_names)), dtype="uint8")
+                        def apply_tree(node, data, ids):
+                            if len(node) == 1:
+                                votes[ids, node[0]] += 1
+                                return
+                            feat, threshold, left_node, right_node = node
+                            left = data[:, feat] <= threshold
+                            if np.any(left): apply_tree(left_node, data[left], ids[left])
+                            if np.any(~left): apply_tree(right_node, data[~left], ids[~left])
+                        for tree in model:
+                            apply_tree(tree, test, np.arange(len(test)))
+                        cls_pred = np.argmax(votes, axis=1)
+                    prediction[indexes] = cls_pred.astype("uint16") + 1
+                dst.write(prediction.reshape(height, cols), 1, window=((row, row+height), (0, cols)))
+            dst.set_band_description(1, "LULC_Class")
+            dst.update_tags(classification_method=method,
+                            classes=json.dumps({str(i+1): name for i, name in enumerate(class_names)}))
+    return {"output": output_path, "method": method,
+            "classes": {str(i+1): name for i, name in enumerate(class_names)},
+            "training_pixels": int(len(X))}
