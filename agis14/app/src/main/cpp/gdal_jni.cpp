@@ -402,18 +402,18 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
         tileXs[i] = tileGt[0] + (col + 0.5) * tileGt[1];
         tileYs[i] = tileGt[3] + (row + 0.5) * tileGt[5];
     }
-    const bool transformed = tileToSource->Transform(256 * 256, tileXs.data(), tileYs.data());
+    std::vector<int> transformSuccess(256 * 256, FALSE);
+    tileToSource->Transform(256 * 256, tileXs.data(), tileYs.data(), nullptr, transformSuccess.data());
     OGRCoordinateTransformation::DestroyCT(tileToSource);
     std::vector<unsigned char> coverage(256 * 256, 0);
-    if (transformed) {
-        for (int i = 0; i < 256 * 256; ++i) {
-            const double pixel = inverseGt[0] + tileXs[i] * inverseGt[1] + tileYs[i] * inverseGt[2];
-            const double line = inverseGt[3] + tileXs[i] * inverseGt[4] + tileYs[i] * inverseGt[5];
-            if (std::isfinite(pixel) && std::isfinite(line) &&
-                pixel >= 0.0 && line >= 0.0 &&
-                pixel < src->GetRasterXSize() && line < src->GetRasterYSize())
-                coverage[i] = 1;
-        }
+    for (int i = 0; i < 256 * 256; ++i) {
+        if (!transformSuccess[i]) continue;
+        const double pixel = inverseGt[0] + tileXs[i] * inverseGt[1] + tileYs[i] * inverseGt[2];
+        const double line = inverseGt[3] + tileXs[i] * inverseGt[4] + tileYs[i] * inverseGt[5];
+        if (std::isfinite(pixel) && std::isfinite(line) &&
+            pixel >= 0.0 && line >= 0.0 &&
+            pixel < src->GetRasterXSize() && line < src->GetRasterYSize())
+            coverage[i] = 1;
     }
     CPLErr warpResult = GDALReprojectImage(src, sourceWkt,
         warped, targetWkt, GRA_Bilinear, 0.0, 0.0, nullptr, nullptr, nullptr);
