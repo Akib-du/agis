@@ -189,9 +189,12 @@ class MainActivity : Activity() {
         leftPanel.addView(panelHeading("Catalog"))
         leftPanel.addView(catalogRow("Data Sources") { openData() })
         leftPanel.addView(catalogRow("Add Data Folder") { openGdbFolder() })
-        workspace.addView(leftPanel, LinearLayout.LayoutParams(dp(218), -1))
+        val screenWidthDp = resources.configuration.screenWidthDp.coerceAtLeast(600)
+        val initialLeftWidth = (screenWidthDp * 0.22f).toInt().coerceIn(140, 220)
+        val initialRightWidth = (screenWidthDp * 0.25f).toInt().coerceIn(160, 240)
+        workspace.addView(leftPanel, LinearLayout.LayoutParams(dp(initialLeftWidth), -1))
         val leftGrip = splitter()
-        workspace.addView(leftGrip, LinearLayout.LayoutParams(dp(6), -1))
+        workspace.addView(leftGrip, LinearLayout.LayoutParams(dp(16), -1))
 
         val mapFrame = FrameLayout(this)
         mapView = MapView(this)
@@ -233,7 +236,7 @@ class MainActivity : Activity() {
         })
         workspace.addView(mapFrame, LinearLayout.LayoutParams(0, -1, 1f))
         val rightGrip = splitter()
-        workspace.addView(rightGrip, LinearLayout.LayoutParams(dp(6), -1))
+        workspace.addView(rightGrip, LinearLayout.LayoutParams(dp(16), -1))
         rightPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(7), dp(8), dp(5)); setBackgroundColor(uiPanel)
         }
@@ -292,7 +295,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
         renderToolList()
-        workspace.addView(rightPanel, LinearLayout.LayoutParams(dp(226), -1))
+        workspace.addView(rightPanel, LinearLayout.LayoutParams(dp(initialRightWidth), -1))
         root.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val bottom = LinearLayout(this).apply {
@@ -370,24 +373,42 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
-    private fun splitter() = View(this).apply { setBackgroundColor(0xff405363.toInt()); isClickable = true }
+    private fun splitter() = FrameLayout(this).apply {
+        setBackgroundColor(0xff304252.toInt())
+        isClickable = true
+        addView(View(context).apply {
+            setBackgroundColor(0xff83b9df.toInt())
+        }, FrameLayout.LayoutParams(dp(3), dp(42), Gravity.CENTER))
+        contentDescription = "Drag to resize panel"
+    }
 
     private fun attachPanelResizing(grip: View, panel: LinearLayout, left: Boolean) {
         var lastX = 0f
         grip.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { lastX = event.rawX; true }
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.rawX
+                    grip.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - lastX
                     lastX = event.rawX
                     val lp = panel.layoutParams as LinearLayout.LayoutParams
-                    lp.width = (lp.width + if (left) dx.toInt() else -dx.toInt()).coerceIn(dp(135), dp(390))
+                    val available = workspace.width.coerceAtLeast(dp(480))
+                    val maxWidth = (available * 0.36f).toInt().coerceAtMost(dp(320))
+                    val minWidth = dp(112)
+                    lp.width = (lp.width + if (left) dx.toInt() else -dx.toInt())
+                        .coerceIn(minWidth, maxWidth.coerceAtLeast(minWidth))
                     lp.weight = 0f
                     panel.layoutParams = lp
                     workspace.requestLayout()
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    grip.parent?.requestDisallowInterceptTouchEvent(false)
+                    true
+                }
                 else -> false
             }
         }
