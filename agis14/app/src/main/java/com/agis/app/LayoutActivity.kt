@@ -36,8 +36,9 @@ class LayoutActivity : Activity() {
             tools.addView(toolButton("+ " + type) { addItem(type) })
         }
         tools.addView(toolButton("Page Setup") { configurePageSetup() })
-        tools.addView(toolButton("Grid Properties") { configureGrid() })
-        tools.addView(toolButton("Edit") { editSelected() })
+        tools.addView(toolButton("Page Setup") { configurePage() })
+        tools.addView(toolButton("Grid / Coordinates") { configureGrid() })
+        tools.addView(toolButton("Element Properties") { editSelected() })
         tools.addView(toolButton("Delete") { deleteSelected() })
         scroller.addView(tools)
         root.addView(scroller)
@@ -201,7 +202,7 @@ class LayoutActivity : Activity() {
         val bottom = check("Bottom edge", target.gridBottom)
         val left = check("Left edge", target.gridLeft)
         val right = check("Right edge", target.gridRight)
-        val interval = field("Grid interval (decimal degrees)", target.gridInterval.toString())
+        val interval = field("Grid interval (degrees; 0 = automatic)", target.gridInterval.toString())
         val tickLength = field("Tick length", target.tickLength.toString())
         val precision = field("Coordinate decimal places (0–6)", target.gridPrecision.toString())
         val labelSize = field("Coordinate label font size", target.gridLabelSize.toString())
@@ -214,11 +215,49 @@ class LayoutActivity : Activity() {
                 target.showGridLabels = labels.isChecked; target.gridTicks = ticks.isChecked
                 target.gridTop = top.isChecked; target.gridBottom = bottom.isChecked
                 target.gridLeft = left.isChecked; target.gridRight = right.isChecked
-                target.gridInterval = interval.text.toString().toFloatOrNull()?.coerceIn(0.0001f, 100f) ?: target.gridInterval
+                target.gridInterval = interval.text.toString().toFloatOrNull()?.coerceIn(0f, 100f) ?: target.gridInterval
                 target.tickLength = tickLength.text.toString().toFloatOrNull()?.coerceIn(0f, 30f) ?: target.tickLength
                 target.gridPrecision = precision.text.toString().toIntOrNull()?.coerceIn(0, 6) ?: target.gridPrecision
                 target.gridLabelSize = labelSize.text.toString().toFloatOrNull()?.coerceIn(6f, 24f) ?: target.gridLabelSize
                 page.select(target); page.invalidate()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun configurePage() {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 8, 18, 4) }
+        fun addLabel(text: String) { panel.addView(TextView(this).apply { this.text = text; textSize = 13f; setPadding(0, 8, 0, 2) }) }
+        addLabel("Paper size")
+        val sizes = listOf("A4", "A3", "A2", "Letter", "Legal", "Custom")
+        val sizeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, sizes)
+            setSelection(sizes.indexOf(page.paperSize).coerceAtLeast(0))
+        }
+        panel.addView(sizeSpinner, LinearLayout.LayoutParams(-1, 44))
+        addLabel("Orientation")
+        val orientation = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Landscape", "Portrait"))
+            setSelection(if (page.isPortrait) 1 else 0)
+        }
+        panel.addView(orientation, LinearLayout.LayoutParams(-1, 44))
+        addLabel("Page background")
+        val background = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LayoutActivity, android.R.layout.simple_spinner_dropdown_item, listOf("White", "Off-white"))
+            setSelection(if (page.offWhiteBackground) 1 else 0)
+        }
+        panel.addView(background, LinearLayout.LayoutParams(-1, 44))
+        val margin = EditText(this).apply { setSingleLine(true); hint = "Page margin (layout units)"; setText(page.margin.toInt().toString()) }
+        addLabel("Page margin")
+        panel.addView(margin, LinearLayout.LayoutParams(-1, 48))
+        AlertDialog.Builder(this).setTitle("Page and Print Setup")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setPositiveButton("Apply") { _, _ ->
+                val oldW = page.pageWidth; val oldH = page.pageHeight
+                page.paperSize = sizeSpinner.selectedItem.toString()
+                page.isPortrait = orientation.selectedItemPosition == 1
+                page.offWhiteBackground = background.selectedItemPosition == 1
+                page.margin = margin.text.toString().toFloatOrNull()?.coerceIn(0f, 80f) ?: page.margin
+                page.applyPageSize(items, oldW, oldH)
+                page.invalidate()
             }.setNegativeButton("Cancel", null).show()
     }
 
@@ -231,10 +270,10 @@ class LayoutActivity : Activity() {
         frame?.let {
             it.showGrid = true
             it.showGridLabels = true
-            it.gridInterval = 0.1f
+            it.gridInterval = 0f
             page.select(it)
             page.invalidate()
-            toast("Geographic coordinate labels enabled • edit Map Frame properties to change interval")
+            toast("Adaptive coordinate labels enabled • configure Grid / Coordinates for edge and interval settings")
         }
     }
 
@@ -575,7 +614,16 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
             }
         }
         if (frame.showGrid) {
-            val interval = frame.gridInterval.toDouble().coerceAtLeast(0.0001)
+            val lonSpanForGrid = (maxLon - minLon).coerceAtLeast(1e-9)
+            val latSpanForGrid = (maxLat - minLat).coerceAtLeast(1e-9)
+            fun niceStep(span: Double): Double {
+                val raw = span / 5.0
+                val power = kotlin.math.pow(10.0, kotlin.math.floor(kotlin.math.log10(raw.coerceAtLeast(1e-12))))
+                val fraction = raw / power
+                val nice = when { fraction <= 1.5 -> 1.0; fraction <= 3.5 -> 2.0; fraction <= 7.5 -> 5.0; else -> 10.0 }
+                return nice * power
+            }
+            val interval = if (frame.gridInterval <= 0f) min(niceStep(lonSpanForGrid), niceStep(latSpanForGrid)).coerceAtLeast(0.000001) else frame.gridInterval.toDouble()
             val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
             val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
             val labelPaint = paint(frame.color).apply { textSize = frame.gridLabelSize; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); setShadowLayer(2f, 0f, 0f, Color.WHITE) }
@@ -629,7 +677,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                 setShadowLayer(2f, 0f, 0f, Color.WHITE)
             }
             val tick = frame.tickLength
-            var longitude = ceil(minLon / interval) * interval
+            var longitude = ceil(minLon / interval - 1e-9) * interval
             var guard = 0
             while (longitude <= maxLon + interval * 1e-8 && guard++ < 500) {
                 val x = sx(longitude)
@@ -645,7 +693,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                 }
                 longitude += interval
             }
-            var latitude = ceil(minLat / interval) * interval
+            var latitude = ceil(minLat / interval - 1e-9) * interval
             guard = 0
             while (latitude <= maxLat + interval * 1e-8 && guard++ < 500) {
                 val y = sy(latitude)
