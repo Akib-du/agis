@@ -1295,7 +1295,7 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
                 dst_transform=dst_transform,
                 dst_crs="EPSG:3857",
                 dst_nodata=np.nan,
-                resampling=Resampling.bilinear,
+                resampling=Resampling.nearest,
             )
             cache_key = (os.path.abspath(source_path), bidx)
             limits = _TILE_STATS_CACHE.get(cache_key)
