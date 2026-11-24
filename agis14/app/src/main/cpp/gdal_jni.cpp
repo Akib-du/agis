@@ -377,7 +377,45 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
     }
     warped->SetGeoTransform(tileGt);
     warped->SetProjection(targetWkt);
-    CPLErr warpResult = GDALReprojectImage(src, src->GetProjectionRef(),
+    const char* sourceWkt = src->GetProjectionRef();
+    if (!sourceWkt || !*sourceWkt) {
+        CPLFree(targetWkt); GDALClose(warped); GDALClose(src);
+        return env->NewStringUTF("ERROR: Raster CRS is missing.");
+    }
+    double sourceGt[6], inverseGt[6];
+    if (src->GetGeoTransform(sourceGt) != CE_None || !GDALInvGeoTransform(sourceGt, inverseGt)) {
+        CPLFree(targetWkt); GDALClose(warped); GDALClose(src);
+        return env->NewStringUTF("ERROR: Raster geotransform is invalid.");
+    }
+    OGRSpatialReference sourceSrs;
+    sourceSrs.SetFromUserInput(sourceWkt);
+    sourceSrs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    OGRCoordinateTransformation* tileToSource =
+        OGRCreateCoordinateTransformation(&webMercator, &sourceSrs);
+    if (!tileToSource) {
+        CPLFree(targetWkt); GDALClose(warped); GDALClose(src);
+        return env->NewStringUTF("ERROR: Could not transform XYZ tile coordinates.");
+    }
+    std::vector<double> tileXs(256 * 256), tileYs(256 * 256);
+    for (int row = 0; row < 256; ++row) for (int col = 0; col < 256; ++col) {
+        const int i = row * 256 + col;
+        tileXs[i] = tileGt[0] + (col + 0.5) * tileGt[1];
+        tileYs[i] = tileGt[3] + (row + 0.5) * tileGt[5];
+    }
+    const bool transformed = tileToSource->Transform(256 * 256, tileXs.data(), tileYs.data());
+    OGRCoordinateTransformation::DestroyCT(tileToSource);
+    std::vector<unsigned char> coverage(256 * 256, 0);
+    if (transformed) {
+        for (int i = 0; i < 256 * 256; ++i) {
+            const double pixel = inverseGt[0] + tileXs[i] * inverseGt[1] + tileYs[i] * inverseGt[2];
+            const double line = inverseGt[3] + tileXs[i] * inverseGt[4] + tileYs[i] * inverseGt[5];
+            if (std::isfinite(pixel) && std::isfinite(line) &&
+                pixel >= 0.0 && line >= 0.0 &&
+                pixel < src->GetRasterXSize() && line < src->GetRasterYSize())
+                coverage[i] = 1;
+        }
+    }
+    CPLErr warpResult = GDALReprojectImage(src, sourceWkt,
         warped, targetWkt, GRA_Bilinear, 0.0, 0.0, nullptr, nullptr, nullptr);
     CPLFree(targetWkt);
     if (warpResult != CE_None) {
@@ -446,7 +484,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
     std::vector<unsigned char> channel(256 * 256);
     for (int c = 0; c < 4; ++c) {
         for (int i = 0; i < 256 * 256; ++i) {
-            bool valid = true;
+            bool valid = coverage[i] != 0;
             for (int b = 0; b < displayBands; ++b)
                 if (hasNodata[b] && values[b][i] == static_cast<float>(nodata[b])) valid = false;
             if (c == 3) channel[i] = valid ? 255 : 0;
