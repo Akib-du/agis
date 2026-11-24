@@ -140,6 +140,25 @@ object PythonEngine {
             .callAttr("raster_composite_rgb", red, green, blue, output).toString()
     }
 
+    fun calculateSpectralIndices(context: Context, inputsJson: String, selectedJson: String, outputDir: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("calculate_spectral_indices", inputsJson, selectedJson, outputDir).toString()
+    }
+
+    fun rasterCompositeStack(context: Context, inputsJson: String, output: String, resampling: String = "bilinear"): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("raster_composite_stack", inputsJson, output, resampling).toString()
+    }
+
+    fun supervisedClassification(context: Context, raster: String, trainingGeoJson: String,
+                                 classField: String, method: String, output: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("supervised_classification", raster, trainingGeoJson, classField, method, output).toString()
+    }
+
     fun setPythonLayers(context: Context, layersJson: String) {
         start(context)
         Python.getInstance().getModule("agis_runtime")
