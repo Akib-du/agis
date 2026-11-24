@@ -1267,8 +1267,13 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
     with rasterio.open(source_path) as src:
         if src.crs is None:
             raise ValueError("Raster CRS is missing; XYZ tiles require a defined CRS.")
+        # RGB requires three physical bands. For single/two-band rasters, safely
+        # render the selected band as grayscale even if the saved style says RGB.
+        effective_renderer = int(renderer)
+        if effective_renderer == 0 and src.count < 3:
+            effective_renderer = 2
         rgb = [int(red_band), int(green_band), int(blue_band)]
-        selected = [int(band)] if int(renderer) in (1, 2, 3) else rgb
+        selected = [int(band)] if effective_renderer in (1, 2, 3) else rgb
         if any(b < 1 or b > src.count for b in selected):
             raise ValueError("Selected display band is outside the raster band range.")
 
@@ -1303,7 +1308,7 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
         for arr in arrays:
             valid &= np.isfinite(arr)
 
-        if int(renderer) == 0:
+        if effective_renderer == 0:
             channels = []
             for arr, (lo, hi) in zip(arrays, ranges):
                 scaled = np.clip((arr - lo) / max(hi - lo, 1e-12), 0, 1)
@@ -1313,7 +1318,7 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
         else:
             lo, hi = ranges[0]
             norm = np.clip((arrays[0] - lo) / max(hi - lo, 1e-12), 0, 1)
-            if int(renderer) == 3:
+            if effective_renderer == 3:
                 n = max(2, int(class_count))
                 norm = (np.minimum(n - 1, (norm * n).astype(np.int32)) + 0.5) / n
             colors = palettes[int(ramp)] if 0 <= int(ramp) < len(palettes) else palettes[0]
