@@ -2079,7 +2079,7 @@ class MainActivity : Activity() {
             5 -> listOf(0xff000080.toInt(), 0xff00ffff.toInt(), 0xff00ff00.toInt(), 0xffffff00.toInt(), 0xff800000.toInt())
             6 -> raster.customColorRamp.mapNotNull { runCatching { android.graphics.Color.parseColor(it) }.getOrNull() }.ifEmpty { listOf(Color.BLACK, Color.WHITE) }
             else -> listOf(Color.BLACK, Color.WHITE)
-        }.let { if (raster.reverseRamp) it else it.reversed() }
+        }.let { if (raster.reverseRamp) it.reversed() else it }
         val bar = View(this).apply {
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, colors.toIntArray()
@@ -3219,12 +3219,23 @@ class MainActivity : Activity() {
             message("Original raster source is unavailable. Re-add the source raster."); return
         }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
+        panel.setBackgroundColor(Color.WHITE)
+        val dialogText = 0xff243342.toInt()
+        val dialogMuted = 0xff526575.toInt()
         fun heading(text: String) {
-            panel.addView(TextView(this).apply { this.text=text; textSize=12f; setTextColor(0xff9db5c8.toInt()); setTypeface(null,1); setPadding(0,dp(8),0,dp(3)) })
+            panel.addView(TextView(this).apply { this.text=text; textSize=12f; setTextColor(dialogMuted); setTypeface(null,1); setPadding(0,dp(8),0,dp(3)) })
         }
         fun spinner(label:String, values:List<String>, selected:Int):Spinner {
             heading(label)
-            return Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values); setSelection(selected.coerceIn(values.indices)) }
+            val adapter=object: ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
+                override fun getView(position:Int, convertView:View?, parent:android.view.ViewGroup):View {
+                    return (super.getView(position,convertView,parent) as TextView).apply { setTextColor(dialogText); textSize=14f; setPadding(dp(8),dp(6),dp(8),dp(6)) }
+                }
+                override fun getDropDownView(position:Int, convertView:View?, parent:android.view.ViewGroup):View {
+                    return (super.getDropDownView(position,convertView,parent) as TextView).apply { setTextColor(dialogText); textSize=14f; setBackgroundColor(Color.WHITE); setPadding(dp(12),dp(10),dp(12),dp(10)) }
+                }
+            }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            return Spinner(this).apply { this.adapter=adapter; setSelection(selected.coerceIn(values.indices)) }
                 .also { panel.addView(it,LinearLayout.LayoutParams(-1,dp(44))) }
         }
         val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
@@ -3250,7 +3261,7 @@ class MainActivity : Activity() {
         fun updateClassBreakPreview() {
             classBreaksPanel.removeAllViews()
             if (!raster.rasterMin.isFinite() || !raster.rasterMax.isFinite()) {
-                classBreaksPanel.addView(TextView(this).apply { text = "Class ranges will appear after raster statistics are available."; textSize = 10f; setTextColor(uiText) })
+                classBreaksPanel.addView(TextView(this).apply { text = "Class ranges will appear after raster statistics are available."; textSize = 10f; setTextColor(dialogText) })
                 return
             }
             val count = classes.selectedItem.toString().toIntOrNull() ?: 5
@@ -3259,10 +3270,11 @@ class MainActivity : Activity() {
             for (i in 0 until count) {
                 val lo = raster.rasterMin + span * i / count
                 val hi = if (i == count - 1) raster.rasterMax else raster.rasterMin + span * (i + 1) / count
-                val color = colors[(i.toFloat() / (count - 1).coerceAtLeast(1) * (colors.size - 1)).toInt().coerceIn(colors.indices)]
+                val displayColors = if (reverse.isChecked) colors.reversed() else colors
+                val color = displayColors[(i.toFloat() / (count - 1).coerceAtLeast(1) * (displayColors.size - 1)).toInt().coerceIn(displayColors.indices)]
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
                 row.addView(View(this).apply { setBackgroundColor(Color.parseColor(color)) }, LinearLayout.LayoutParams(dp(22), dp(18)))
-                row.addView(TextView(this).apply { text = String.format(Locale.US, "%.6f – %.6f", lo, hi); textSize = 10f; setTextColor(uiText); setPadding(dp(8), 0, 0, 0) })
+                row.addView(TextView(this).apply { text = String.format(Locale.US, "%.6f – %.6f", lo, hi); textSize = 10f; setTextColor(dialogText); setPadding(dp(8), 0, 0, 0) })
                 classBreaksPanel.addView(row)
             }
         }
@@ -3295,8 +3307,9 @@ class MainActivity : Activity() {
                 renderer.setSelection(1)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
-        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(uiText)}
+        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(dialogText)}
         panel.addView(reverse)
+        reverse.setOnCheckedChangeListener { _, _ -> updateClassBreakPreview() }
         val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
             .setView(ScrollView(this).apply{addView(panel)}).setNegativeButton("Cancel",null)
             .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
