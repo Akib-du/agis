@@ -3255,7 +3255,8 @@ class MainActivity : Activity() {
         fun rasterColors(position: Int): List<String> =
             if (position == 6) customRasterRampColors else predefinedRasterRamps[position]
         val ramp=spinner("COLOR SCHEME",ramps,raster.colorRamp)
-        val rasterRampPreview=addPalettePreview(panel,rasterColors(raster.colorRamp.coerceIn(ramps.indices)))
+        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(0xff243342.toInt())}
+        val rasterRampPreview=addPalettePreview(panel, rasterColors(raster.colorRamp.coerceIn(ramps.indices)).let { if(reverse.isChecked) it.reversed() else it })
         val classBreaksPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(3), dp(4), dp(3)) }
         panel.addView(classBreaksPanel, LinearLayout.LayoutParams(-1, -2))
         fun updateClassBreakPreview() {
@@ -3284,7 +3285,8 @@ class MainActivity : Activity() {
         }
         fun updateRasterRampPreview(position: Int) {
             rasterRampPreview.removeAllViews()
-            rasterColors(position).forEach { color ->
+            val displayColors = rasterColors(position).let { if(reverse.isChecked) it.reversed() else it }
+            displayColors.forEach { color ->
                 rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
                     LinearLayout.LayoutParams(0, dp(22), 1f))
             }
@@ -3307,7 +3309,6 @@ class MainActivity : Activity() {
                 renderer.setSelection(1)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
-        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(dialogText)}
         panel.addView(reverse)
         reverse.setOnCheckedChangeListener { _, _ -> updateClassBreakPreview() }
         val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
