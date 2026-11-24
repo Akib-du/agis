@@ -2146,9 +2146,9 @@ class MainActivity : Activity() {
         val east = maxOf(raster.topLeftLon, raster.topRightLon, raster.bottomRightLon, raster.bottomLeftLon)
         val west = minOf(raster.topLeftLon, raster.topRightLon, raster.bottomLeftLon, raster.bottomRightLon)
         val tileSet = TileSet("2.2.0", tileUrl).apply {
-            bounds = floatArrayOf(west.toFloat(), south.toFloat(), east.toFloat(), north.toFloat())
-            minZoom = 0f
-            maxZoom = 22f
+            setBounds(floatArrayOf(west.toFloat(), south.toFloat(), east.toFloat(), north.toFloat()))
+            setMinZoom(0f)
+            setMaxZoom(22f)
         }
         val source = RasterSource(sourceId, tileSet, 256)
         source.setMaxOverscaleFactorForParentTiles(2)
