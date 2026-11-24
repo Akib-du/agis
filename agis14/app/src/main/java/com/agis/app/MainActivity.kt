@@ -329,6 +329,7 @@ class MainActivity : Activity() {
         mapView.getMapAsync { m ->
             map = m
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
+                m.addOnCameraIdleListener { refreshRasterResolutionForZoom() }
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
                 importSharedRasterIfPending()
@@ -2814,6 +2815,57 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Re-render visible source rasters at a higher source-derived resolution after zooming in.
+     * The first fit-to-raster camera position is the baseline; each full zoom level doubles
+     * the preview dimension, capped at 8192 to keep Android memory use bounded.
+     */
+    private fun refreshRasterResolutionForZoom() {
+        val currentZoom = map?.cameraPosition?.zoom ?: return
+        val candidates = rasters.filter { it.visible && it.sourcePath.isNotBlank() && File(it.sourcePath).isFile }
+        candidates.forEach { raster ->
+            if (!raster.baseDisplayZoom.isFinite()) {
+                raster.baseDisplayZoom = currentZoom
+                return@forEach
+            }
+            if (raster.isRenderingHigherResolution) return@forEach
+            val zoomLevels = (currentZoom - raster.baseDisplayZoom).toInt().coerceIn(0, 1)
+            val targetDimension = 4096 * (1 shl zoomLevels)
+            if (targetDimension <= raster.renderMaxDimension) return@forEach
+
+            raster.isRenderingHigherResolution = true
+            Thread {
+                val output = File(cacheDir, "${raster.id}_adaptive_${targetDimension}_${System.currentTimeMillis()}.png")
+                try {
+                    GdalEngine.renderRaster(
+                        raster.sourcePath, output.absolutePath, raster.band, raster.renderer,
+                        raster.colorRamp, raster.reverseRamp, raster.customColorRamp, raster.classCount,
+                        targetDimension
+                    )
+                    runOnUiThread {
+                        raster.isRenderingHigherResolution = false
+                        if (rasters.any { it.id == raster.id } && output.isFile) {
+                            val previousPreview = File(raster.pngPath)
+                            raster.pngPath = output.absolutePath
+                            raster.renderMaxDimension = targetDimension
+                            render()
+                            previousPreview.delete()
+                            status.text = "Raster refreshed • ${targetDimension} px adaptive preview"
+                        } else {
+                            output.delete()
+                        }
+                    }
+                } catch (error: Exception) {
+                    output.delete()
+                    runOnUiThread {
+                        raster.isRenderingHigherResolution = false
+                        status.text = "Adaptive raster refresh failed • ${error.message ?: "GDAL error"}"
+                    }
+                }
+            }.start()
+        }
+    }
+
     private fun zoomRaster(raster: GisRasterLayer) {
         val north = maxOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
         val south = minOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
@@ -3598,7 +3650,7 @@ class MainActivity : Activity() {
                 Thread {
                     try {
                         val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount))
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount, raster.renderMaxDimension))
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
