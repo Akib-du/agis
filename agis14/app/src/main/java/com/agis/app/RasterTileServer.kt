@@ -57,7 +57,7 @@ class RasterTileServer(private val cacheRoot: File) {
             raster.reverseRamp, raster.customColorRamp.joinToString(","),
             raster.classCount, digest
         )
-        return "http://127.0.0.1:$port/\${raster.id}/{z}/{x}/{y}.png"
+        return "http://127.0.0.1:$port/${raster.id}/{z}/{x}/{y}.png"
     }
 
     fun unregister(layerId: String) { configs.remove(layerId) }
@@ -73,7 +73,7 @@ class RasterTileServer(private val cacheRoot: File) {
             }
             val path = request.split(" ").getOrNull(1) ?: return
             val parts = path.trim('/').split('/')
-            if (parts.size != 5 || !parts[4].endsWith(".png")) {
+            if (parts.size != 4 || !parts[3].endsWith(".png")) {
                 respond(client, 404, "text/plain", ByteArray(0)); return
             }
             val config = configs[parts[0]] ?: run {
@@ -81,12 +81,12 @@ class RasterTileServer(private val cacheRoot: File) {
             }
             val z = parts[1].toIntOrNull()
             val x = parts[2].toIntOrNull()
-            val y = parts[3].toIntOrNull()
+            val y = parts[3].removeSuffix(".png").toIntOrNull()
             if (z == null || x == null || y == null || z !in 0..22 ||
                 x !in 0 until (1 shl z) || y !in 0 until (1 shl z)) {
                 respond(client, 404, "text/plain", ByteArray(0)); return
             }
-            val tile = File(cacheRoot, "\${config.cacheKey}/$z/$x/$y.png")
+            val tile = File(cacheRoot, "${config.cacheKey}/$z/$x/$y.png")
             val lock = tileLocks.computeIfAbsent(tile.absolutePath) { Any() }
             val ready = synchronized(lock) {
                 if (tile.isFile && tile.length() > 32L) true
@@ -98,7 +98,7 @@ class RasterTileServer(private val cacheRoot: File) {
                             config.renderer, config.ramp, config.reverse,
                             config.customColors, config.classCount
                         )
-                    }.getOrElse { "ERROR: \${it.message}" }
+                    }.getOrElse { "ERROR: ${it.message}" }
                     if (result == "OK" && tile.isFile && tile.length() > 32L) true
                     else { tile.delete(); false }
                 }
@@ -111,7 +111,7 @@ class RasterTileServer(private val cacheRoot: File) {
     private fun respond(socket: Socket, code: Int, type: String, body: ByteArray) {
         val label = when (code) { 200 -> "OK"; 204 -> "No Content"; else -> "Not Found" }
         val out = socket.getOutputStream()
-        out.write("HTTP/1.1 $code $label\r\nContent-Type: $type\r\nContent-Length: \${body.size}\r\nCache-Control: public, max-age=31536000\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        out.write("HTTP/1.1 $code $label\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nCache-Control: public, max-age=31536000\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
         if (body.isNotEmpty()) out.write(body)
         out.flush()
     }
