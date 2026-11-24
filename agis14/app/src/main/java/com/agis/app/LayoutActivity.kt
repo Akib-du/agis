@@ -428,6 +428,15 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
         canvas.drawRect(1f, 1f, pageWidth - 1f, pageHeight - 1f, border)
         drawPageGuides(canvas)
         items.forEach { drawItem(canvas, it) }
+        if (margin > 0f) {
+            val guide = Paint(3).apply {
+                color = 0xff9aa8b4.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(5f, 5f), 0f)
+            }
+            canvas.drawRect(margin, margin, pageWidth - margin, pageHeight - margin, guide)
+        }
         selectedItem?.let {
             val p = Paint(3).apply { color = 0xff1689df.toInt(); style = Paint.Style.STROKE; strokeWidth = 2.5f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(7f, 5f), 0f) }
             canvas.drawRect(it.x, it.y, it.x + it.w, it.y + it.h, p)
@@ -618,12 +627,13 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
             val latSpanForGrid = (maxLat - minLat).coerceAtLeast(1e-9)
             fun niceStep(span: Double): Double {
                 val raw = span / 5.0
-                val power = kotlin.math.pow(10.0, kotlin.math.floor(kotlin.math.log10(raw.coerceAtLeast(1e-12))))
+                val power = 10.0.pow(kotlin.math.floor(kotlin.math.log10(raw.coerceAtLeast(1e-12))))
                 val fraction = raw / power
                 val nice = when { fraction <= 1.5 -> 1.0; fraction <= 3.5 -> 2.0; fraction <= 7.5 -> 5.0; else -> 10.0 }
                 return nice * power
             }
-            val interval = if (frame.gridInterval <= 0f) min(niceStep(lonSpanForGrid), niceStep(latSpanForGrid)).coerceAtLeast(0.000001) else frame.gridInterval.toDouble()
+            val lonInterval = if (frame.gridInterval <= 0f) niceStep(lonSpanForGrid).coerceAtLeast(0.000001) else frame.gridInterval.toDouble()
+            val latInterval = if (frame.gridInterval <= 0f) niceStep(latSpanForGrid).coerceAtLeast(0.000001) else frame.gridInterval.toDouble()
             val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
             val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
             val labelPaint = paint(frame.color).apply { textSize = frame.gridLabelSize; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); setShadowLayer(2f, 0f, 0f, Color.WHITE) }
@@ -677,7 +687,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                 setShadowLayer(2f, 0f, 0f, Color.WHITE)
             }
             val tick = frame.tickLength
-            var longitude = ceil(minLon / interval - 1e-9) * interval
+            var longitude = ceil(minLon / lonInterval - 1e-9) * lonInterval
             var guard = 0
             while (longitude <= maxLon + interval * 1e-8 && guard++ < 500) {
                 val x = sx(longitude)
@@ -691,9 +701,9 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                     if (frame.gridBottom) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + height - 4f, labelPaint)
                     if (frame.gridTop) c.drawText(label, (x + 3f).coerceAtMost(left + width - 65f), top + labelPaint.textSize + 2f, labelPaint)
                 }
-                longitude += interval
+                longitude += lonInterval
             }
-            var latitude = ceil(minLat / interval - 1e-9) * interval
+            var latitude = ceil(minLat / latInterval - 1e-9) * latInterval
             guard = 0
             while (latitude <= maxLat + interval * 1e-8 && guard++ < 500) {
                 val y = sy(latitude)
@@ -707,7 +717,7 @@ val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
                     if (frame.gridLeft) c.drawText(label, left + 3f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
                     if (frame.gridRight) c.drawText(label, left + width - labelPaint.measureText(label) - 3f, (y - 3f).coerceAtLeast(top + 8f), labelPaint)
                 }
-                latitude += interval
+                latitude += latInterval
             }
                 }
             }
