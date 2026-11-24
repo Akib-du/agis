@@ -13,7 +13,8 @@ import java.util.concurrent.Executors
 /** On-demand loopback XYZ tile endpoint; generated PNG tiles are cached locally. */
 class RasterTileServer(private val cacheRoot: File) {
     private data class Config(
-        val path: String, val band: Int, val renderer: Int, val ramp: Int,
+        val path: String, val band: Int, val redBand: Int, val greenBand: Int, val blueBand: Int,
+        val renderer: Int, val ramp: Int,
         val reverse: Boolean, val customColors: String, val classCount: Int,
         val cacheKey: String
     )
@@ -46,14 +47,16 @@ class RasterTileServer(private val cacheRoot: File) {
         start()
         val source = File(raster.sourcePath)
         val signature = listOf(
-            raster.sourcePath, raster.band, raster.renderer, raster.colorRamp,
+            raster.sourcePath, raster.band, raster.redBand, raster.greenBand, raster.blueBand,
+            raster.renderer, raster.colorRamp,
             raster.reverseRamp, raster.classCount, raster.customColorRamp.joinToString(","),
             source.lastModified(), source.length()
         ).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(signature.toByteArray()).joinToString("") { "%02x".format(it) }.take(20)
         configs[raster.id] = Config(
-            raster.sourcePath, raster.band, raster.renderer, raster.colorRamp,
+            raster.sourcePath, raster.band, raster.redBand, raster.greenBand, raster.blueBand,
+            raster.renderer, raster.colorRamp,
             raster.reverseRamp, raster.customColorRamp.joinToString(","),
             raster.classCount, digest
         )
@@ -95,7 +98,7 @@ class RasterTileServer(private val cacheRoot: File) {
                     val result = runCatching {
                         GdalEngine.renderRasterTile(
                             config.path, tile.absolutePath, z, x, y, config.band,
-                            config.renderer, config.ramp, config.reverse,
+                            config.redBand, config.greenBand, config.blueBand, config.renderer, config.ramp, config.reverse,
                             config.customColors, config.classCount
                         )
                     }.getOrElse { "ERROR: ${it.message}" }
