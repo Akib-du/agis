@@ -2141,7 +2141,10 @@ class MainActivity : Activity() {
             maxOverscaleFactorForParentTiles = 4
         }
         style.addSource(tileSource)
-        style.addLayer(RasterLayer(layerId, sourceId))
+        style.addLayer(RasterLayer(layerId, sourceId).withProperties(
+            PropertyFactory.rasterResampling("nearest"),
+            PropertyFactory.rasterFadeDuration(0f)
+        ))
         rasterStyleIds[raster.id] = sourceId to layerId
     }
 
