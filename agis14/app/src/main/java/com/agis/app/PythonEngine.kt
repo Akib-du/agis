@@ -159,6 +159,12 @@ object PythonEngine {
             .callAttr("supervised_classification", raster, trainingGeoJson, classField, method, output).toString()
     }
 
+    fun trainingSignatureJson(context: Context, raster: String, trainingGeoJson: String, classField: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime")
+            .callAttr("training_signature_json", raster, trainingGeoJson, classField).toString()
+    }
+
     fun setPythonLayers(context: Context, layersJson: String) {
         start(context)
         Python.getInstance().getModule("agis_runtime")
