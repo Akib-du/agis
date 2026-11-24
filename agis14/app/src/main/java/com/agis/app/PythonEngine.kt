@@ -134,6 +134,19 @@ object PythonEngine {
             .callAttr("raster_calculator_multi", inputsJson, expression, output, resampling).toString()
     }
 
+    @Synchronized
+    fun renderRasterTile(context: Context, sourcePath: String, z: Int, x: Int, y: Int,
+                         renderer: Int, band: Int, redBand: Int, greenBand: Int, blueBand: Int,
+                         ramp: Int, reverse: Boolean, classCount: Int, customColors: List<String>,
+                         outputPath: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_runtime").callAttr(
+            "render_xyz_raster_tile", sourcePath, z, x, y, renderer, band,
+            redBand, greenBand, blueBand, ramp, reverse, classCount,
+            customColors, outputPath
+        ).toString()
+    }
+
     fun rasterComposite(context: Context, red: String, green: String, blue: String, output: String): String {
         start(context)
         return Python.getInstance().getModule("agis_runtime")
