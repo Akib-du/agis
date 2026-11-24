@@ -369,7 +369,7 @@ data class LayoutItem(
     var style: String = "Classic",
     var showGrid: Boolean = false,
     var showGridLabels: Boolean = false,
-    var gridInterval: Float = 1f,
+    var gridInterval: Float = 0f,
     var bold: Boolean = false,
     var gridLines: Boolean = true,
     var gridTicks: Boolean = true,
