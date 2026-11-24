@@ -169,6 +169,10 @@ data class GisRasterLayer(
     val sourcePath: String = "",
     var renderer: Int = 0,
     var band: Int = 1,
+    /** Source raster bands mapped to the display Red, Green and Blue channels. */
+    var redBand: Int = 1,
+    var greenBand: Int = 2,
+    var blueBand: Int = 3,
     var colorRamp: Int = 0,
     var classCount: Int = 5,
     var reverseRamp: Boolean = false,
