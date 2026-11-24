@@ -95,6 +95,8 @@ class MainActivity : Activity() {
     private val webMapSaveCode = 28
     private var currentBasemap = "Satellite imagery"
     private var pendingStopEditingAfterSave = false
+    private var editSessionSnapshot: String? = null
+    private var editSessionActive = false
     private var lastSketchTapTime = 0L
     private var lastSketchTapX = 0f
     private var lastSketchTapY = 0f
@@ -486,7 +488,14 @@ class MainActivity : Activity() {
                 Triple("⇩", "Import") { openData() }, Triple("◉", "Project") { saveProject() },
                 Triple("⚙", "Data Management") { conversionToolbox() }, Triple("⌄", "More") { conversionToolbox() }
             )
-            "Edit" -> when (activeEditSubTab) {
+            "Edit" -> {
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(5), dp(2), dp(5), dp(3)) }
+                if (editSessionActive) {
+                    actions.addView(smallButton("Cancel Editing") { confirmCancelEditing() })
+                    actions.addView(smallButton("Save and Stop Editing") { saveAndStopEditing() })
+                } else actions.addView(smallButton("Start Editing") { beginEditingSession() })
+                ribbonPanel.addView(actions)
+                when (activeEditSubTab) {
                 "Create" -> listOf(
                     Triple("＋", "Create Layer") { createFeatures() },
                     Triple("●", "Point") { beginSketch("Point") },
@@ -495,10 +504,7 @@ class MainActivity : Activity() {
                     Triple("⬠", "Polygon") { beginSketch("Polygon") },
                     Triple("✓", "Finish Sketch") { finishSketch() },
                     Triple("↶", "Undo Vertex") { if (sketch.isNotEmpty()) { sketch.removeAt(sketch.lastIndex); renderSketchOverlay(); status.text = "Last sketch vertex removed" } },
-                    Triple("✕", "Cancel Sketch") { cancelSketch() },
-                    Triple("▣", "Save Edits") { saveProject() },
-                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
-                    Triple("■", "Stop Editing") { stopEditing() }
+                    Triple("✕", "Cancel Sketch") { cancelSketch() }
                 )
                 "Modify" -> listOf(
                     Triple("➤", "Select Features") { mode = "Select"; status.text = "Tap a feature to select it" },
@@ -510,20 +516,15 @@ class MainActivity : Activity() {
                     Triple("✕", "Delete Feature") { deleteSelectedFeature() },
                     Triple("⋈", "Merge") { merge() },
                     Triple("⌄", "Vertex Edit") { beginMapEdit("DragVertex", "Drag a yellow vertex handle to edit geometry") },
-                    Triple("▣", "Save Edits") { saveProject() },
-                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
-                    Triple("■", "Stop Editing") { stopEditing() },
                     Triple("⇧", "Export Layer") { exportFeatures() }
                 )
                 else -> listOf(
                     Triple("▦", "Attribute Table") { showTable() },
                     Triple("✎", "Edit Attributes") { editSelectedFeature() },
                     Triple("⇧", "Export Features") { exportFeatures() },
-                    Triple("▣", "Save Edits") { saveProject() },
-                    Triple("✓", "Save & Stop") { saveAndStopEditing() },
-                    Triple("■", "Stop Editing") { stopEditing() },
                     Triple("＋", "Add Field") { addField() }
                 )
+            }
             }
             "View" -> listOf(
                 Triple("☷", "Contents") { leftPanel.visibility = View.VISIBLE }, Triple("▱", "Catalog") { openGdbFolder() },
@@ -804,30 +805,154 @@ class MainActivity : Activity() {
         return true
     }
 
+    private fun beginEditingSession() {
+        if (editSessionActive) return
+        if (layers.isEmpty()) { message("Load or create a vector layer before starting an edit session."); return }
+        editSessionSnapshot = projectSnapshot()
+        editSessionActive = true
+        undoHistory.clear(); redoHistory.clear()
+        status.text = "Editing session started • select and edit multiple features"
+        showRibbonTab("Edit")
+    }
+
+    private fun confirmCancelEditing() {
+        if (!editSessionActive || editSessionSnapshot == null) return
+        AlertDialog.Builder(this).setTitle("Cancel Editing?")
+            .setMessage("All changes made since this edit session started will be discarded. Original datasets have not been changed.")
+            .setNegativeButton("Continue Editing", null)
+            .setPositiveButton("Cancel Editing") { _, _ -> cancelEditingSession() }.show()
+    }
+
+    private fun cancelEditingSession() {
+        val snapshot = editSessionSnapshot ?: return
+        restoreProjectSnapshot(snapshot)
+        editSessionSnapshot = null
+        editSessionActive = false
+        undoHistory.clear(); redoHistory.clear()
+        mode = null; sketch.clear()
+        status.text = "Editing cancelled • all session changes discarded"
+        showRibbonTab("Edit")
+    }
+
     private fun stopEditing() {
-        // A valid in-progress sketch must become a real layer feature before edit mode closes.
-        if (sketch.isNotEmpty() && !finishSketch()) {
-            status.text = "Sketch is incomplete. Add more vertices or use Cancel Sketch; editing remains active."
-            return
-        }
         mode = null
         pendingVertexIndex = -1
         dragHandleIndex = -1
         dragStartPoint = null
         dragOriginalGeometry = null
         lastSketchTapTime = 0L
-        renderSketchOverlay()
-        render()
-        status.text = "Editing stopped • committed features are preserved"
+        renderSketchOverlay(); render()
+        editSessionSnapshot = null
+        editSessionActive = false
+        undoHistory.clear(); redoHistory.clear()
+        status.text = "Editing saved • source dataset updated"
+        showRibbonTab("Edit")
     }
 
     private fun saveAndStopEditing() {
-        if (layers.isEmpty()) {
-            message("There are no vector edits to save")
+        if (!editSessionActive) { message("Start an edit session first."); return }
+        if (sketch.isNotEmpty() && !finishSketch()) { status.text = "Finish or cancel the current sketch before saving."; return }
+        val writable = layers.filter { it.sourceFormat == "Shapefile" || it.sourceFormat == "FileGDB" }
+        if (writable.isEmpty()) {
+            message("No source Shapefile or File Geodatabase is linked to the current layers. Use Export to create a dataset for new or unsupported layers.")
             return
         }
-        pendingStopEditingAfterSave = true
-        saveProject()
+        val unsupported = layers.count { it.sourceFormat.isNotBlank() && it.sourceFormat !in listOf("Shapefile", "FileGDB") }
+        val newLayers = layers.count { it.sourceFormat.isBlank() }
+        val note = "This will overwrite the original source dataset(s), not just the aGIS project." +
+            (if (newLayers + unsupported > 0) "\n\n$newLayers new/project-only and $unsupported unsupported layer(s) will not be written." else "") +
+            "\n\nContinue?"
+        AlertDialog.Builder(this).setTitle("Save and Stop Editing").setMessage(note)
+            .setNegativeButton("Keep Editing", null)
+            .setPositiveButton("Overwrite Original") { _, _ -> writeEditSessionToSources(writable) }.show()
+    }
+
+    private fun writeEditSessionToSources(sourceLayers: List<GisLayer>) {
+        status.text = "Preparing source dataset updates…"
+        showToolProgress("Writing original vector datasets")
+        Thread {
+            val result = runCatching {
+                val shpGroups = sourceLayers.filter { it.sourceFormat == "Shapefile" }.groupBy { it.sourceUri }
+                val gdbGroups = sourceLayers.filter { it.sourceFormat == "FileGDB" }.groupBy { it.sourceTreeUri + "|" + it.sourceRelativePath }
+                val stagedShp = mutableListOf<Triple<Uri, File, File>>()
+                val stagedGdb = mutableListOf<Triple<DocumentFile, File, File>>()
+                shpGroups.forEach { (uriText, group) ->
+                    require(uriText.isNotBlank()) { "Shapefile source URI missing; re-import the ZIP." }
+                    group.forEach { layer ->
+                        require(File(layer.sourcePath).isFile) { "Cached source Shapefile missing; re-import " + layer.name }
+                        PythonEngine.overwriteVectorLayer(this, layer.sourcePath, layer.sourceLayerName, GeoJson.encode(layer))
+                    }
+                    val folder = group.first().sourceContainerPath
+                    require(folder.isNotBlank() && File(folder).isDirectory) { "Extracted Shapefile source folder missing." }
+                    val output = File(cacheDir, "shp_write_" + System.currentTimeMillis() + ".zip")
+                    PythonEngine.zipVectorFolder(this, folder, output.absolutePath)
+                    val backup = File(cacheDir, "shp_backup_" + System.currentTimeMillis() + ".zip")
+                    val uri = Uri.parse(uriText)
+                    contentResolver.openInputStream(uri)?.use { input -> backup.outputStream().use { input.copyTo(it) } }
+                        ?: throw IllegalStateException("Could not back up the original Shapefile ZIP.")
+                    stagedShp.add(Triple(uri, output, backup))
+                }
+                gdbGroups.forEach { (_, group) ->
+                    val first = group.first()
+                    require(first.sourceTreeUri.isNotBlank() && first.sourceRelativePath.isNotBlank()) { "Original FileGDB folder reference missing." }
+                    val local = File(first.sourcePath)
+                    require(local.isDirectory) { "Cached File Geodatabase missing; re-import it." }
+                    val backupDir = File(cacheDir, "gdb_backup_" + System.currentTimeMillis()).apply { mkdirs() }
+                    local.copyRecursively(File(backupDir, local.name), overwrite = true)
+                    group.forEach { layer -> PythonEngine.overwriteVectorLayer(this, layer.sourcePath, layer.sourceLayerName, GeoJson.encode(layer)) }
+                    val root = DocumentFile.fromTreeUri(this, Uri.parse(first.sourceTreeUri))
+                        ?: throw IllegalStateException("Original FileGDB folder permission unavailable.")
+                    val target = findDocumentPath(root, first.sourceRelativePath)
+                        ?: throw IllegalStateException("Original .gdb folder could not be found.")
+                    stagedGdb.add(Triple(target, local, File(backupDir, local.name)))
+                }
+                stagedShp.forEach { (uri, output, backup) ->
+                    try { replaceDocument(uri, output) } catch (e: Exception) { runCatching { replaceDocument(uri, backup) }; throw e }
+                }
+                stagedGdb.forEach { (target, local, backup) ->
+                    try { syncDirectoryToDocument(local, target) } catch (e: Exception) { runCatching { syncDirectoryToDocument(backup, target) }; throw e }
+                }
+                "Updated " + stagedShp.size + " Shapefile ZIP(s) and " + stagedGdb.size + " File Geodatabase(s)."
+            }
+            runOnUiThread {
+                hideToolProgress()
+                result.onSuccess { stopEditing(); status.text = it; message(it + "\n\nEditing session closed.") }
+                    .onFailure {
+                        status.text = "Source update failed • editing session remains active"
+                        message("Could not complete source update. Editing remains active. Reload the source if the storage provider reported a partial write.\n\n" + it.message)
+                    }
+            }
+        }.start()
+    }
+
+    private fun replaceDocument(uri: Uri, source: File) {
+        val output = contentResolver.openOutputStream(uri, "wt")
+            ?: throw IllegalStateException("Original Shapefile ZIP is not writable.")
+        output.use { target -> source.inputStream().use { it.copyTo(target) }; target.flush() }
+    }
+
+    private fun findDocumentPath(root: DocumentFile, relativePath: String): DocumentFile? {
+        var current: DocumentFile = root
+        relativePath.split('/').filter { it.isNotBlank() }.forEach { part -> current = current.findFile(part) ?: return null }
+        return current
+    }
+
+    private fun syncDirectoryToDocument(source: File, target: DocumentFile) {
+        require(source.isDirectory && target.isDirectory) { "FileGDB source or destination folder unavailable." }
+        source.listFiles()?.forEach { file ->
+            val existing = target.findFile(file.name)
+            if (file.isDirectory) {
+                val child = existing ?: target.createDirectory(file.name)
+                    ?: throw IllegalStateException("Could not create FileGDB folder " + file.name)
+                syncDirectoryToDocument(file, child)
+            } else {
+                val document = existing ?: target.createFile("application/octet-stream", file.name)
+                    ?: throw IllegalStateException("Could not create FileGDB file " + file.name)
+                val output = contentResolver.openOutputStream(document.uri, "wt")
+                    ?: throw IllegalStateException("Could not write FileGDB file " + file.name)
+                output.use { stream -> file.inputStream().use { it.copyTo(stream) }; stream.flush() }
+            }
+        }
     }
 
     private fun cancelSketch() {
@@ -1130,8 +1255,20 @@ class MainActivity : Activity() {
                 exportCode -> { val source = pendingExportFile ?: error("Export output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Export saved: ${displayName(uri)}"; pendingExportFile = null }
                 rasterSaveCode -> { val source = pendingRasterOutput ?: error("Raster output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Raster output saved: ${displayName(uri)}"; pendingRasterOutput = null }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
-                openCode -> importDataUri(uri)
-                gdbCode -> importGdbTree(uri)
+                openCode -> {
+                    runCatching {
+                        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        contentResolver.takePersistableUriPermission(uri, flags)
+                    }
+                    importDataUri(uri)
+                }
+                gdbCode -> {
+                    runCatching {
+                        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        contentResolver.takePersistableUriPermission(uri, flags)
+                    }
+                    importGdbTree(uri)
+                }
             }
         } catch (e: Exception) {
             status.text = "File operation failed: ${e.message}"
@@ -1176,7 +1313,8 @@ class MainActivity : Activity() {
                         val shape = directory.walkTopDown().firstOrNull { it.isFile && it.extension.equals("shp", true) }
                         runOnUiThread {
                             if (shape == null) message("No .shp file was found in this ZIP. For shapefile import, ZIP the .shp, .shx, .dbf and .prj companion files together.")
-                            else importOgrDataset(shape.absolutePath, shape.nameWithoutExtension)
+                            else importOgrDataset(shape.absolutePath, shape.nameWithoutExtension,
+                                sourceFormat = "Shapefile", sourceUri = uri, sourceContainerPath = directory.absolutePath)
                         }
                     }
                     lower.endsWith(".tif") || lower.endsWith(".tiff") || lower.endsWith(".img") || lower.endsWith(".vrt") ->
@@ -1211,7 +1349,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importOgrDataset(path: String, display: String) {
+    private fun importOgrDataset(path: String, display: String, sourceFormat: String = "",
+                                  sourceUri: Uri? = null, sourceContainerPath: String = "") {
         if (!GdalEngine.available) { message("OGR vector import needs the native GDAL engine.\n\n${GdalEngine.status()}"); return }
         val names = GdalEngine.vectorLayers(path)
         if (names.isEmpty()) { message("GDAL did not find a readable vector layer in $display. Confirm the format and required files."); return }
@@ -1221,6 +1360,11 @@ class MainActivity : Activity() {
                 try {
                     val imported = GeoJson.parse(GdalEngine.readVector(path, layerName), layerName)
                     imported.crs = "EPSG:4326"
+                    imported.sourceFormat = sourceFormat
+                    imported.sourcePath = path
+                    imported.sourceUri = sourceUri?.toString() ?: ""
+                    imported.sourceLayerName = layerName
+                    imported.sourceContainerPath = sourceContainerPath
                     runOnUiThread {
                         addImportedVector(imported)
                         status.text = "Imported ${imported.name} • ${imported.features.size} features • transformed to WGS84 for map display"
@@ -1734,7 +1878,7 @@ class MainActivity : Activity() {
                         message("No readable Shapefile or File Geodatabase layers were found in '" + rootName +
                             "'. Shapefiles need their .shp, .shx and .dbf companion files in the same folder.\n\n" +
                             diagnostics.joinToString("\n\n") + "\n\nAvailable GDAL drivers:\n" + GdalEngine.nativeDrivers())
-                    } else showGdbLayerPicker(entries, gdbDirs.size + shpFiles.size)
+                    } else showGdbLayerPicker(entries, gdbDirs.size + shpFiles.size, treeUri, copied)
                 }
             } catch (e: Exception) { runOnUiThread { message("Could not scan selected data folder: " + e.message) } }
         }.start()
@@ -1744,7 +1888,7 @@ class MainActivity : Activity() {
         if (current == root) null else current.parentFile
     }
 
-    private fun showGdbLayerPicker(entries: List<Pair<String, String>>, gdbCount: Int) {
+    private fun showGdbLayerPicker(entries: List<Pair<String, String>>, gdbCount: Int, treeUri: Uri, copiedRoot: File) {
         val selected = BooleanArray(entries.size) { true }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(12, 6, 12, 6) }
         panel.addView(TextView(this).apply { text = "Found " + gdbCount + " vector dataset(s) and " + entries.size + " layer(s). All layers are selected."; textSize = 13f; setTextColor(0xff26352d.toInt()); setPadding(4, 5, 4, 10) })
@@ -1759,11 +1903,11 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Load vector layers").setView(panel)
             .setPositiveButton("Load selected") { _, _ ->
                 val chosen = entries.filterIndexed { index, _ -> selected[index] }
-                if (chosen.isEmpty()) message("Select at least one layer.") else importGdbLayersSequentially(chosen)
+                if (chosen.isEmpty()) message("Select at least one layer.") else importGdbLayersSequentially(chosen, treeUri, copiedRoot)
             }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun importGdbLayersSequentially(entries: List<Pair<String, String>>) {
+    private fun importGdbLayersSequentially(entries: List<Pair<String, String>>, treeUri: Uri, copiedRoot: File) {
         status.text = "Importing " + entries.size + " selected GDB layer(s)…"
         Thread {
             val imported = mutableListOf<GisLayer>()
@@ -1773,6 +1917,11 @@ class MainActivity : Activity() {
                     val json = GdalEngine.readVector(entry.first, entry.second)
                     val layer = GeoJson.parse(json, File(entry.first).nameWithoutExtension + "_" + entry.second)
                     layer.crs = "EPSG:4326"
+                    layer.sourceFormat = "FileGDB"
+                    layer.sourcePath = entry.first
+                    layer.sourceLayerName = entry.second
+                    layer.sourceTreeUri = treeUri.toString()
+                    layer.sourceRelativePath = File(entry.first).relativeTo(copiedRoot).path
                     imported.add(layer)
                 } catch (e: Exception) { failures.add(File(entry.first).name + " / " + entry.second + ": " + e.message) }
                 runOnUiThread { status.text = "Reading GDB layers " + (index + 1) + "/" + entries.size + "…" }
@@ -2358,7 +2507,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply { hint = "New field name" }
         AlertDialog.Builder(this).setTitle("Add attribute field").setView(input).setPositiveButton("Add") { _, _ ->
             val key = input.text.toString().trim()
-            if (key.isNotEmpty()) { layers[active].features.forEach { it.attributes.putIfAbsent(key, "") }; showTable() }
+            if (key.isNotEmpty()) { pushUndo(); layers[active].features.forEach { it.attributes.putIfAbsent(key, "") }; showTable() }
         }.show()
     }
 
