@@ -4025,7 +4025,7 @@ class MainActivity : Activity() {
         if (classes.isEmpty()) {
             table.addView(android.widget.TableRow(this).apply {
                 addView(TextView(this@MainActivity).apply { text = "No training classes yet. Use + to draw polygon samples."; setTextColor(0xff526575.toInt()); setPadding(dp(12), dp(18), dp(12), dp(18)) },
-                    android.widget.TableRow.LayoutParams(5))
+                    android.widget.TableRow.LayoutParams(-1, -2))
             })
         }
         tableScroll.addView(table)
