@@ -174,5 +174,10 @@ data class GisRasterLayer(
     var reverseRamp: Boolean = false,
     var rasterMin: Double = Double.NaN,
     var rasterMax: Double = Double.NaN,
+    /** Highest source-derived preview dimension currently rendered for adaptive zoom. */
+    var renderMaxDimension: Int = 4096,
+    /** Camera zoom at which the initial full-extent preview was fitted. */
+    var baseDisplayZoom: Double = Double.NaN,
+    var isRenderingHigherResolution: Boolean = false,
     var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
 )
