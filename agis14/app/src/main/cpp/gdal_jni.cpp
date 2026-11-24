@@ -173,13 +173,14 @@ struct AgisRampStop { double p; int r; int g; int b; };
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount, jint jmaxDimension) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
     const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
     const bool reverseRamp = (jreverse == JNI_TRUE);
     const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
+    const int requestedMaxDim = std::max(512, std::min(8192, static_cast<int>(jmaxDimension)));
     GDALAllRegister();
     GDALDataset* ds = static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
@@ -207,7 +208,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     OGRCoordinateTransformation::DestroyCT(transform);
     if (!cornersOk) { GDALClose(ds); return env->NewStringUTF("ERROR: Raster extent could not be transformed to WGS84."); }
 
-    const int maxDim = 4096; // Higher-resolution preview reduces pixelation during map zoom.
+    const int maxDim = requestedMaxDim; // Re-render at a higher source resolution as the map zooms in.
     double scale = std::min(1.0, std::min(static_cast<double>(maxDim) / srcW, static_cast<double>(maxDim) / srcH));
     const int outW = std::max(1, static_cast<int>(std::round(srcW * scale)));
     const int outH = std::max(1, static_cast<int>(std::round(srcH * scale)));
