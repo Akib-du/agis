@@ -19,7 +19,7 @@ object GdalEngine {
     external fun nativeDrivers(): String
     external fun nativeVectorLayers(path: String): String
     external fun nativeReadVector(path: String, layerName: String): String
-    external fun nativeRenderRaster(path: String, outputPngPath: String, band: Int, renderer: Int, ramp: Int, reverse: Boolean, customColors: String, classCount: Int): String
+    external fun nativeRenderRaster(path: String, outputPngPath: String, band: Int, renderer: Int, ramp: Int, reverse: Boolean, customColors: String, classCount: Int, maxDimension: Int): String
 
     /** Copy GDAL/PROJ resource databases from APK assets into writable app storage. */
     fun initialize(context: Context) {
@@ -59,11 +59,12 @@ object GdalEngine {
     }
     fun renderRaster(
         path: String, outputPngPath: String, band: Int = 1, renderer: Int = 0,
-        ramp: Int = 0, reverse: Boolean = false, customColors: List<String> = emptyList(), classCount: Int = 5
+        ramp: Int = 0, reverse: Boolean = false, customColors: List<String> = emptyList(), classCount: Int = 5,
+        maxDimension: Int = 4096
     ): String {
         check(available) { "GDAL native engine is unavailable: ${loadError ?: "unknown error"}" }
         val encodedColors = customColors.joinToString(",") { it.removePrefix("#") }
-        return nativeRenderRaster(path, outputPngPath, band, renderer, ramp, reverse, encodedColors, classCount)
+        return nativeRenderRaster(path, outputPngPath, band, renderer, ramp, reverse, encodedColors, classCount, maxDimension.coerceIn(512, 8192))
             .also { check(!it.startsWith("ERROR:")) { it } }
     }
 }
