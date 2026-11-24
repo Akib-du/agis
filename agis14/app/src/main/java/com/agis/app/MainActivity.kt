@@ -2581,25 +2581,188 @@ class MainActivity : Activity() {
             .setView(scroll).setPositiveButton("Close", null).show()
     }
 
-    private fun showTable() {
-        if (layers.isEmpty()) return
-        val layer = layers[active]
-        val items = layer.features.mapIndexed { index, feature ->
-            "${index + 1}. ${feature.geometry.geometryType}  ${feature.attributes.entries.take(2).joinToString { "${it.key}=${it.value}" }}"
+    private fun ensureIdField(layer: GisLayer) {
+        val field = when {
+            layer.features.any { it.attributes.containsKey("ID") } -> "ID"
+            layer.features.any { it.attributes.containsKey("id") } -> "id"
+            else -> "ID"
         }
-        if (items.isEmpty()) { message("${layer.name} has no features"); return }
-        AlertDialog.Builder(this).setTitle("${layer.name} • Attribute table")
-            .setItems(items.toTypedArray()) { _, index -> selectedLayer = active; selectedFeature = index; editFeature(active, index) }
-            .setNegativeButton("Close", null).setNeutralButton("Add field") { _, _ -> addField() }.show()
+        layer.features.forEachIndexed { index, feature ->
+            if (feature.attributes[field].isNullOrBlank()) feature.attributes[field] = (index + 1).toString()
+        }
+    }
+
+    private fun showTable() {
+        if (layers.isEmpty()) { message("No vector layer loaded"); return }
+        active = active.coerceIn(0, layers.lastIndex)
+        val layer = layers[active]
+        ensureIdField(layer)
+        val fields = linkedSetOf<String>().apply { add("ID"); layer.features.forEach { addAll(it.attributes.keys) } }.toList()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(0xfff5f7fa.toInt())
+        }
+        val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val count = TextView(this).apply {
+            text = "${layer.features.size} records  •  ${fields.size} fields"
+            textSize = 12f; setTextColor(0xff526579.toInt()); setPadding(dp(6), dp(8), dp(8), dp(8))
+        }
+        toolbar.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(toolButton("+ Field") { addField(); })
+        toolbar.addView(toolButton("Calculate") { calculateGeometryField() })
+        panel.addView(toolbar)
+        val horizontal = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = true }
+        val table = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun cell(text: String, header: Boolean): TextView = TextView(this).apply {
+            this.text = text; textSize = if (header) 11f else 12f
+            setTextColor(if (header) 0xff263b50.toInt() else 0xff34495e.toInt())
+            setTypeface(null, if (header) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            minWidth = dp(112)
+            setBackgroundColor(if (header) 0xffe8eef4.toInt() else 0xffffffff.toInt())
+        }
+        val headerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fields.forEach { headerRow.addView(cell(it, true)) }
+        table.addView(headerRow)
+        layer.features.forEachIndexed { rowIndex, feature ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isClickable = true }
+            fields.forEach { field -> row.addView(cell(feature.attributes[field] ?: "", false)) }
+            row.setBackgroundColor(if (rowIndex % 2 == 0) 0xffffffff.toInt() else 0xfff3f6f9.toInt())
+            row.setOnClickListener {
+                selectedLayer = active; selectedFeature = rowIndex
+                editFeature(active, rowIndex)
+            }
+            table.addView(row)
+        }
+        horizontal.addView(table); panel.addView(horizontal, LinearLayout.LayoutParams(-1, 0, 1f))
+        val footer = TextView(this).apply {
+            text = "Tap a record to edit  •  Changes are applied to the active layer"
+            textSize = 10f; setTextColor(0xff718096.toInt()); setPadding(dp(6), dp(8), dp(6), dp(2))
+        }
+        panel.addView(footer)
+        val scroll = ScrollView(this).apply { addView(panel) }
+        AlertDialog.Builder(this).setTitle("${layer.name}  |  Attribute Table")
+            .setView(scroll).setPositiveButton("Done", null).show()
     }
 
     private fun addField() {
         if (layers.isEmpty()) { message("No vector layer is active"); return }
-        val input = EditText(this).apply { hint = "New field name" }
-        AlertDialog.Builder(this).setTitle("Add attribute field").setView(input).setPositiveButton("Add") { _, _ ->
-            val key = input.text.toString().trim()
-            if (key.isNotEmpty()) { pushUndo(); layers[active].features.forEach { it.attributes.putIfAbsent(key, "") }; showTable() }
-        }.show()
+        val layer = layers[active]
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        val name = EditText(this).apply { hint = "Field name"; isSingleLine = true }
+        val types = listOf("Text", "Integer", "Long Integer", "Float", "Double", "Date", "Boolean")
+        val type = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, types) }
+        val length = EditText(this).apply { hint = "Text length (optional)"; inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+        panel.addView(TextView(this).apply { text = "Field name"; textSize = 12f; setTextColor(0xff526579.toInt()) })
+        panel.addView(name); panel.addView(TextView(this).apply { text = "Data type"; textSize = 12f; setTextColor(0xff526579.toInt()) })
+        panel.addView(type); panel.addView(length)
+        AlertDialog.Builder(this).setTitle("Add Field").setView(panel)
+            .setPositiveButton("Add field", null).setNegativeButton("Cancel", null).create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val key = name.text.toString().trim()
+                        if (key.isBlank() || key in layer.features.flatMap { it.attributes.keys }.toSet()) {
+                            name.error = if (key.isBlank()) "Field name required" else "Field already exists"
+                            return@setOnClickListener
+                        }
+                        pushUndo()
+                        val selectedType = types[type.selectedItemPosition]
+                        layer.features.forEach { feature ->
+                            feature.attributes[key] = when (selectedType) {
+                                "Integer", "Long Integer", "Float", "Double" -> "0"
+                                "Boolean" -> "false"
+                                else -> ""
+                            }
+                        }
+                        dialog.dismiss()
+                        showTable()
+                        status.text = "Field '$key' ($selectedType) added to ${layer.name}"
+                    }
+                }
+                dialog.show()
+            }
+    }
+
+    private fun calculateGeometryField() {
+        if (layers.isEmpty()) return
+        val layer = layers[active]
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        val operations = listOf("Area (m²)", "Area (hectares)", "Area (km²)", "Length (m)", "Length (km)", "Perimeter (m)", "X coordinate", "Y coordinate", "Feature ID")
+        val operation = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, operations) }
+        val fieldName = EditText(this).apply { setText("Shape_Area"); hint = "Output field name" }
+        panel.addView(TextView(this).apply { text = "Geometry calculation"; textSize = 12f; setTextColor(0xff526579.toInt()) })
+        panel.addView(operation); panel.addView(TextView(this).apply { text = "Output field"; textSize = 12f; setTextColor(0xff526579.toInt()) }); panel.addView(fieldName)
+        AlertDialog.Builder(this).setTitle("Calculate Geometry")
+            .setMessage("Area and length are calculated from feature coordinates. For geographic layers, geodesic measurements are approximated on the WGS84 ellipsoid.")
+            .setView(panel).setPositiveButton("Calculate", null).setNegativeButton("Cancel", null).create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val key = fieldName.text.toString().trim()
+                        if (key.isBlank()) { fieldName.error = "Output field name required"; return@setOnClickListener }
+                        pushUndo()
+                        val op = operations[operation.selectedItemPosition]
+                        layer.features.forEachIndexed { index, feature ->
+                            val g = feature.geometry
+                            val value = when (op) {
+                                "Area (m²)" -> geometryAreaSquareMeters(g)
+                                "Area (hectares)" -> geometryAreaSquareMeters(g) / 10000.0
+                                "Area (km²)" -> geometryAreaSquareMeters(g) / 1_000_000.0
+                                "Length (m)" -> geometryLengthMeters(g)
+                                "Length (km)" -> geometryLengthMeters(g) / 1000.0
+                                "Perimeter (m)" -> if (g is org.locationtech.jts.geom.Polygon) geometryLengthMeters(g.boundary) else geometryLengthMeters(g)
+                                "X coordinate" -> g.centroid.x
+                                "Y coordinate" -> g.centroid.y
+                                else -> (index + 1).toDouble()
+                            }
+                            feature.attributes[key] = if (op == "Feature ID") (index + 1).toString() else String.format(Locale.US, "%.6f", value)
+                        }
+                        dialog.dismiss(); showTable(); status.text = "Calculated $op into '$key'"
+                    }
+                }
+                dialog.show()
+            }
+    }
+
+    private fun geometryLengthMeters(geometry: Geometry): Double {
+        var total = 0.0
+        fun segment(a: Coordinate, b: Coordinate): Double {
+            val rad = Math.PI / 180.0
+            val lat1 = a.y * rad; val lat2 = b.y * rad
+            val dLat = (b.y - a.y) * rad; val dLon = (b.x - a.x) * rad
+            val h = kotlin.math.sin(dLat / 2).let { it * it } +
+                kotlin.math.cos(lat1) * kotlin.math.cos(lat2) *
+                kotlin.math.sin(dLon / 2).let { it * it }
+            return 6371008.8 * 2.0 * kotlin.math.asin(kotlin.math.sqrt(h.coerceIn(0.0, 1.0)))
+        }
+        val coords = geometry.coordinates
+        for (i in 1 until coords.size) total += segment(coords[i - 1], coords[i])
+        return total
+    }
+
+    private fun geometryAreaSquareMeters(geometry: Geometry): Double {
+        if (geometry !is org.locationtech.jts.geom.Polygon && geometry !is org.locationtech.jts.geom.MultiPolygon) return 0.0
+        fun ringArea(ring: Array<Coordinate>): Double {
+            if (ring.size < 4) return 0.0
+            val rad = Math.PI / 180.0; var sum = 0.0
+            for (i in 0 until ring.size - 1) {
+                val lon1 = ring[i].x * rad; val lon2 = ring[i + 1].x * rad
+                val lat1 = ring[i].y * rad; val lat2 = ring[i + 1].y * rad
+                sum += (lon2 - lon1) * (2.0 + kotlin.math.sin(lat1) + kotlin.math.sin(lat2))
+            }
+            return kotlin.math.abs(sum * 6371008.8 * 6371008.8 / 2.0)
+        }
+        fun polygonArea(poly: org.locationtech.jts.geom.Polygon): Double {
+            var area = ringArea(poly.exteriorRing.coordinates)
+            for (i in 0 until poly.numInteriorRing) area -= ringArea(poly.getInteriorRingN(i).coordinates)
+            return area.coerceAtLeast(0.0)
+        }
+        return when (geometry) {
+            is org.locationtech.jts.geom.Polygon -> polygonArea(geometry)
+            is org.locationtech.jts.geom.MultiPolygon -> (0 until geometry.numGeometries).sumOf { polygonArea(geometry.getGeometryN(it) as org.locationtech.jts.geom.Polygon) }
+            else -> 0.0
+        }
     }
 
     private fun editSelectedFeature() {
