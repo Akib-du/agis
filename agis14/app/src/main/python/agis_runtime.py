@@ -1231,3 +1231,104 @@ def training_signature_json(raster_path, training_geojson, class_field):
     if not result["classes"]:
         raise ValueError("No training polygon pixels overlap the selected imagery.")
     return json.dumps(result, indent=2)
+
+_TILE_STATS_CACHE = {}
+
+
+def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
+                           red_band, green_band, blue_band, ramp, reverse,
+                           class_count, custom_colors, output_path):
+    """Render one on-demand 256px XYZ tile from the original raster with Rasterio."""
+    import os
+    import rasterio
+    from rasterio.warp import reproject, Resampling
+    from rasterio.transform import from_bounds
+    from PIL import Image
+
+    tile_size = 256
+    world = 20037508.342789244
+    count = 2 ** int(z)
+    span = (2.0 * world) / count
+    left = -world + int(x) * span
+    right = left + span
+    top = world - int(y) * span
+    bottom = top - span
+    dst_transform = from_bounds(left, bottom, right, top, tile_size, tile_size)
+
+    palettes = [
+        ["#000000", "#FFFFFF"],
+        ["#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"],
+        ["#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#F5F5EB"],
+        ["#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#3288BD"],
+        ["#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921"],
+        ["#000080", "#00FFFF", "#00FF00", "#FFFF00", "#800000"],
+    ]
+
+    with rasterio.open(source_path) as src:
+        if src.crs is None:
+            raise ValueError("Raster CRS is missing; XYZ tiles require a defined CRS.")
+        rgb = [int(red_band), int(green_band), int(blue_band)]
+        selected = [int(band)] if int(renderer) in (1, 2, 3) else rgb
+        if any(b < 1 or b > src.count for b in selected):
+            raise ValueError("Selected display band is outside the raster band range.")
+
+        arrays = []
+        ranges = []
+        for bidx in selected:
+            dst = np.full((tile_size, tile_size), np.nan, dtype=np.float32)
+            reproject(
+                source=rasterio.band(src, bidx),
+                destination=dst,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                src_nodata=src.nodata,
+                dst_transform=dst_transform,
+                dst_crs="EPSG:3857",
+                dst_nodata=np.nan,
+                resampling=Resampling.bilinear,
+            )
+            cache_key = (os.path.abspath(source_path), bidx)
+            limits = _TILE_STATS_CACHE.get(cache_key)
+            if limits is None:
+                stats = src.statistics(bidx, approx=True)
+                lo, hi = float(stats.min), float(stats.max)
+                if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+                    lo, hi = float(np.nanmin(dst)), float(np.nanmax(dst))
+                limits = (lo, hi)
+                _TILE_STATS_CACHE[cache_key] = limits
+            arrays.append(dst)
+            ranges.append(limits)
+
+        valid = np.ones((tile_size, tile_size), dtype=bool)
+        for arr in arrays:
+            valid &= np.isfinite(arr)
+
+        if int(renderer) == 0:
+            channels = []
+            for arr, (lo, hi) in zip(arrays, ranges):
+                scaled = np.clip((arr - lo) / max(hi - lo, 1e-12), 0, 1)
+                channels.append((scaled * 255).astype(np.uint8))
+            rgba = np.dstack([channels[0], channels[1], channels[2],
+                              valid.astype(np.uint8) * 255])
+        else:
+            lo, hi = ranges[0]
+            norm = np.clip((arrays[0] - lo) / max(hi - lo, 1e-12), 0, 1)
+            if int(renderer) == 3:
+                n = max(2, int(class_count))
+                norm = (np.minimum(n - 1, (norm * n).astype(np.int32)) + 0.5) / n
+            colors = palettes[int(ramp)] if 0 <= int(ramp) < len(palettes) else palettes[0]
+            if int(ramp) == 6 and custom_colors:
+                colors = custom_colors
+            if reverse:
+                colors = list(reversed(colors))
+            stops = np.asarray([[int(c[i:i+2], 16) for i in (1, 3, 5)]
+                                for c in colors], dtype=np.float32)
+            positions = np.linspace(0.0, 1.0, len(stops))
+            channels = [np.interp(norm, positions, stops[:, k]).astype(np.uint8)
+                        for k in range(3)]
+            rgba = np.dstack([channels[0], channels[1], channels[2],
+                              valid.astype(np.uint8) * 255])
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    Image.fromarray(rgba, mode="RGBA").save(output_path, format="PNG")
+    return "OK"
