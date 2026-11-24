@@ -1232,6 +1232,7 @@ class MainActivity : Activity() {
 
     private fun addImportedVector(layer: GisLayer) {
         layers.add(layer); active = layers.lastIndex; render(); refresh()
+        zoomToImportedLayer(layer)
         status.text = "Added vector layer ${layer.name} • ${layer.features.size} features"
     }
 
@@ -1688,9 +1689,7 @@ class MainActivity : Activity() {
                 )
                 runOnUiThread {
                     rasters.add(overlay); render(); refresh()
-                    val centerLon = (overlay.topLeftLon + overlay.topRightLon + overlay.bottomRightLon + overlay.bottomLeftLon) / 4.0
-                    val centerLat = (overlay.topLeftLat + overlay.topRightLat + overlay.bottomRightLat + overlay.bottomLeftLat) / 4.0
-                    map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(centerLat, centerLon), 12.0))
+                    zoomRaster(overlay)
                     status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
                     hideToolProgress()
                 }
@@ -1779,7 +1778,13 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 imported.forEach { layers.add(it) }
-                if (imported.isNotEmpty()) active = layers.lastIndex
+                if (imported.isNotEmpty()) {
+                    active = layers.lastIndex
+                    // Zoom to the combined extent when several GDB layers are loaded together.
+                    val allFeatures = imported.flatMap { it.features }
+                    val combined = GisLayer(name = "Imported extent", geometryType = "GeometryCollection", features = allFeatures.toMutableList())
+                    zoomToImportedLayer(combined)
+                }
                 render(); refresh()
                 status.text = "Loaded " + imported.size + "/" + entries.size + " GDB layers"
                 if (failures.isNotEmpty()) message("Loaded " + imported.size + " layer(s); " + failures.size + " failed:\n\n" + failures.joinToString("\n\n"))
@@ -2500,25 +2505,31 @@ class MainActivity : Activity() {
         }
         val manager = getSystemService(LOCATION_SERVICE) as LocationManager
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val providerOrder = if (hasFine) listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-            else listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-        val provider = providerOrder.firstOrNull { candidate ->
-            runCatching { manager.isProviderEnabled(candidate) }.getOrDefault(false) &&
-                (candidate != LocationManager.GPS_PROVIDER || hasFine)
+        val providerOrder = if (hasFine) listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            else listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        val enabled = providerOrder.filter { candidate ->
+            runCatching { manager.isProviderEnabled(candidate) }.getOrDefault(false)
         }
-        if (provider == null) { message("Enable GPS or network location on the device, then try again."); return }
-        status.text = "Getting a fresh device location…"
+        if (enabled.isEmpty()) { message("Enable GPS or network location on the device, then try again."); return }
+        // First use the best cached fix so the map responds immediately; do not block on a cold GPS fix.
+        val cached = enabled.mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+            .maxByOrNull { it.time }
+        if (cached != null) {
+            locationFix(cached)
+            status.text = "Showing last known location • updating in background…"
+        } else status.text = "Getting device location…"
+        // Request a fresh network/GPS fix asynchronously; the cached location above is already shown.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val provider = enabled.first()
             try {
                 manager.getCurrentLocation(provider, null, ContextCompat.getMainExecutor(this)) { location ->
-                    if (location != null) locationFix(location) else useLastKnownLocation(manager, provider)
+                    if (location != null && (cached == null || location.time >= cached.time)) locationFix(location)
+                    else if (cached == null) useLastKnownLocation(manager, provider)
                 }
-            } catch (e: SecurityException) { status.text = "Location permission is required" }
-        } else {
-            val lastKnown = runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
-            if (lastKnown != null) { locationFix(lastKnown); return }
+            } catch (e: SecurityException) { if (cached == null) status.text = "Location permission is required" }
+        } else if (cached == null) {
             try {
-                manager.requestSingleUpdate(provider, object : LocationListener {
+                manager.requestSingleUpdate(enabled.first(), object : LocationListener {
                     override fun onLocationChanged(location: Location) { locationFix(location) }
                     @Deprecated("Deprecated by Android") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                     override fun onProviderEnabled(provider: String) {}
@@ -2553,6 +2564,17 @@ class MainActivity : Activity() {
         val envelopes = layers[active].features.map { it.geometry.envelopeInternal }
         val bounds = LatLngBounds.from(envelopes.maxOf { it.maxY }, envelopes.maxOf { it.maxX }, envelopes.minOf { it.minY }, envelopes.minOf { it.minX })
         map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 70))
+    }
+
+    private fun zoomToImportedLayer(layer: GisLayer) {
+        val envelope=layer.features.mapNotNull { it.geometry.envelopeInternal.takeIf { env -> !env.isNull && env.minX.isFinite() && env.maxX.isFinite() && env.minY.isFinite() && env.maxY.isFinite() } }
+            .reduceOrNull { a,b -> a.expandToInclude(b); a } ?: return
+        val span=maxOf(envelope.width,envelope.height)
+        if(span<1e-8) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(envelope.centreY,envelope.centreX),15.0))
+        else {
+            val bounds=LatLngBounds.from(envelope.maxY,envelope.maxX,envelope.minY,envelope.minX)
+            map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds,70))
+        }
     }
 
     private fun zoomRaster(raster: GisRasterLayer) {
