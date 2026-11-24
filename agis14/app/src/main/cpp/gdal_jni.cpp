@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <gdal_priv.h>
+#include <gdalwarper.h>
 #include <ogrsf_frmts.h>
 #include <cpl_conv.h>
 #include <string>
@@ -323,4 +324,154 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         << "],\"topRight\":[" << lon[1] << "," << lat[1] << "],\"bottomRight\":[" << lon[2] << "," << lat[2]
         << "],\"bottomLeft\":[" << lon[3] << "," << lat[3] << "]}";
     return env->NewStringUTF(out.str().c_str());
+}
+
+
+// Render one XYZ/Web-Mercator tile directly from the original raster.
+// MapLibre requests only tiles intersecting the current viewport; the Android
+// tile server caches the resulting PNGs on disk.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
+    JNIEnv* env, jobject, jstring jpath, jstring joutPath,
+    jint jz, jint jx, jint jy, jint jband, jint jrenderer,
+    jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount) {
+    const std::string path = jstringValue(env, jpath);
+    const std::string outPath = jstringValue(env, joutPath);
+    const std::string customText = jstringValue(env, jcustomColors);
+    const int z = static_cast<int>(jz), x = static_cast<int>(jx), y = static_cast<int>(jy);
+    const int selectedBand = static_cast<int>(jband);
+    const int renderer = static_cast<int>(jrenderer), ramp = static_cast<int>(jramp);
+    const bool reverse = jreverse == JNI_TRUE;
+    const int classes = std::max(2, std::min(20, static_cast<int>(jclassCount)));
+    if (z < 0 || z > 22 || x < 0 || y < 0 || x >= (1 << z) || y >= (1 << z))
+        return env->NewStringUTF("ERROR: Invalid XYZ tile coordinate.");
+    GDALAllRegister();
+    GDALDataset* src = static_cast<GDALDataset*>(GDALOpenEx(
+        path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
+    if (!src) return env->NewStringUTF("ERROR: GDAL could not open source raster.");
+    const int bandCount = src->GetRasterCount();
+    if (bandCount < 1 || selectedBand < 1 || selectedBand > bandCount) {
+        GDALClose(src); return env->NewStringUTF("ERROR: Invalid raster band.");
+    }
+    const double origin = 20037508.342789244;
+    const double span = (2.0 * origin) / static_cast<double>(1 << z);
+    double tileGt[6] = {-origin + x * span, span / 256.0, 0.0,
+                        origin - y * span, 0.0, -span / 256.0};
+    OGRSpatialReference webMercator;
+    webMercator.importFromEPSG(3857);
+    webMercator.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    char* targetWkt = nullptr;
+    webMercator.exportToWkt(&targetWkt);
+    GDALDriver* memDriver = GetGDALDriverManager()->GetDriverByName("MEM");
+    GDALDriver* pngDriver = GetGDALDriverManager()->GetDriverByName("PNG");
+    if (!memDriver || !pngDriver || !targetWkt) {
+        CPLFree(targetWkt); GDALClose(src);
+        return env->NewStringUTF("ERROR: GDAL MEM/PNG driver unavailable.");
+    }
+    // Reproject all source bands into a compact 256px tile. Float32 preserves
+    // source values until the display stretch/palette is applied below.
+    GDALDataset* warped = memDriver->Create("", 256, 256, bandCount, GDT_Float32, nullptr);
+    if (!warped) {
+        CPLFree(targetWkt); GDALClose(src);
+        return env->NewStringUTF("ERROR: Could not allocate raster tile.");
+    }
+    warped->SetGeoTransform(tileGt);
+    warped->SetProjection(targetWkt);
+    CPLErr warpResult = GDALReprojectImage(src, src->GetProjectionRef(),
+        warped, targetWkt, GRA_Bilinear, 0.0, 0.0, nullptr, nullptr, nullptr);
+    CPLFree(targetWkt);
+    if (warpResult != CE_None) {
+        GDALClose(warped); GDALClose(src);
+        return env->NewStringUTF("ERROR: GDAL could not reproject this raster tile.");
+    }
+    const bool single = (renderer == 1 || renderer == 2 || renderer == 3);
+    const int displayBands = single ? 1 : std::min(3, bandCount);
+    std::vector<std::vector<float>> values(displayBands, std::vector<float>(256 * 256));
+    std::vector<double> mins(displayBands), maxs(displayBands), nodata(displayBands);
+    std::vector<int> hasNodata(displayBands, FALSE);
+    for (int i = 0; i < displayBands; ++i) {
+        const int sourceBand = single ? selectedBand : i + 1;
+        GDALRasterBand* srcBand = src->GetRasterBand(sourceBand);
+        GDALRasterBand* tileBand = warped->GetRasterBand(sourceBand);
+        double mm[2] = {0.0, 0.0};
+        srcBand->ComputeRasterMinMax(FALSE, mm);
+        mins[i] = mm[0]; maxs[i] = mm[1];
+        nodata[i] = srcBand->GetNoDataValue(&hasNodata[i]);
+        if (tileBand->RasterIO(GF_Read, 0, 0, 256, 256, values[i].data(),
+            256, 256, GDT_Float32, 0, 0, nullptr) != CE_None) {
+            GDALClose(warped); GDALClose(src);
+            return env->NewStringUTF("ERROR: Could not read warped tile pixels.");
+        }
+    }
+    std::vector<AgisRampStop> customStops;
+    {
+        std::stringstream stream(customText); std::string token;
+        while (std::getline(stream, token, ',')) {
+            if (token.size() != 6) continue;
+            try {
+                int rgb = std::stoi(token, nullptr, 16);
+                customStops.push_back({0.0, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255});
+            } catch (...) {}
+        }
+        if (customStops.size() >= 2) {
+            for (size_t i = 0; i < customStops.size(); ++i)
+                customStops[i].p = static_cast<double>(i) / (customStops.size() - 1);
+        }
+    }
+    auto colorAt = [&](double t) -> std::array<unsigned char, 3> {
+        static const AgisRampStop viridis[]={{0,68,1,84},{0.25,59,82,139},{0.5,33,145,140},{0.75,94,201,98},{1,253,231,37}};
+        static const AgisRampStop terrain[]={{0,40,80,160},{0.25,30,150,190},{0.45,70,150,80},{0.65,190,170,90},{0.82,150,100,60},{1,245,245,235}};
+        static const AgisRampStop spectral[]={{0,158,1,66},{0.2,213,62,79},{0.4,244,109,67},{0.6,171,221,164},{0.8,102,194,165},{1,50,136,189}};
+        static const AgisRampStop plasma[]={{0,13,8,135},{0.25,126,3,168},{0.5,204,71,120},{0.75,248,149,64},{1,240,249,33}};
+        static const AgisRampStop jet[]={{0,0,0,128},{0.25,0,255,255},{0.5,0,255,0},{0.75,255,255,0},{1,128,0,0}};
+        static const AgisRampStop gray[]={{0,0,0,0},{1,255,255,255}};
+        const AgisRampStop* stops=gray; int n=2;
+        if(ramp==1){stops=viridis;n=5;} else if(ramp==2){stops=terrain;n=6;}
+        else if(ramp==3){stops=spectral;n=6;} else if(ramp==4){stops=plasma;n=5;}
+        else if(ramp==5){stops=jet;n=5;}
+        else if(ramp==6 && customStops.size()>=2){stops=customStops.data();n=static_cast<int>(customStops.size());}
+        if(reverse)t=1.0-t; t=std::max(0.0,std::min(1.0,t));
+        int k=0; while(k<n-2 && t>stops[k+1].p) ++k;
+        const double f=(t-stops[k].p)/(stops[k+1].p-stops[k].p);
+        return {{static_cast<unsigned char>(std::round(stops[k].r+f*(stops[k+1].r-stops[k].r)),
+                 static_cast<unsigned char>(std::round(stops[k].g+f*(stops[k+1].g-stops[k].g)),
+                 static_cast<unsigned char>(std::round(stops[k].b+f*(stops[k+1].b-stops[k].b))}};
+    };
+    GDALDataset* rgba = memDriver->Create("", 256, 256, 4, GDT_Byte, nullptr);
+    if (!rgba) { GDALClose(warped); GDALClose(src); return env->NewStringUTF("ERROR: Could not allocate RGBA tile."); }
+    rgba->GetRasterBand(1)->SetColorInterpretation(GCI_RedBand);
+    rgba->GetRasterBand(2)->SetColorInterpretation(GCI_GreenBand);
+    rgba->GetRasterBand(3)->SetColorInterpretation(GCI_BlueBand);
+    rgba->GetRasterBand(4)->SetColorInterpretation(GCI_AlphaBand);
+    std::vector<unsigned char> channel(256 * 256);
+    for (int c = 0; c < 4; ++c) {
+        for (int i = 0; i < 256 * 256; ++i) {
+            bool valid = true;
+            for (int b = 0; b < displayBands; ++b)
+                if (hasNodata[b] && values[b][i] == static_cast<float>(nodata[b])) valid = false;
+            if (c == 3) channel[i] = valid ? 255 : 0;
+            else if (single && (renderer == 1 || renderer == 3)) {
+                const double range = maxs[0] - mins[0];
+                double t = range > 0 && std::isfinite(values[0][i])
+                    ? std::max(0.0, std::min(1.0, (values[0][i] - mins[0]) / range)) : 0.0;
+                if (renderer == 3) t = (std::min(classes - 1, static_cast<int>(t * classes)) + 0.5) / classes;
+                channel[i] = colorAt(t)[c];
+            } else {
+                const int b = single ? 0 : std::min(c, displayBands - 1);
+                const double range = maxs[b] - mins[b];
+                double v = range > 0 && std::isfinite(values[b][i])
+                    ? (values[b][i] - mins[b]) * 255.0 / range : 128.0;
+                if (single && reverse) v = 255.0 - v;
+                channel[i] = static_cast<unsigned char>(std::max(0.0, std::min(255.0, v)));
+            }
+            if (!valid) channel[i] = 0;
+        }
+        rgba->GetRasterBand(c + 1)->RasterIO(GF_Write, 0, 0, 256, 256,
+            channel.data(), 256, 256, GDT_Byte, 0, 0, nullptr);
+    }
+    GDALDataset* png = pngDriver->CreateCopy(outPath.c_str(), rgba, FALSE, nullptr, nullptr, nullptr);
+    GDALClose(rgba); GDALClose(warped); GDALClose(src);
+    if (!png) return env->NewStringUTF("ERROR: Could not save XYZ raster tile.");
+    GDALClose(png);
+    return env->NewStringUTF("OK");
 }
