@@ -1898,7 +1898,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val png = File(cacheDir, "${file.nameWithoutExtension}_${System.currentTimeMillis()}_preview.png")
-                val metadata = JSONObject(GdalEngine.renderRaster(file.absolutePath, png.absolutePath))
+                val metadata = JSONObject(GdalEngine.renderRaster(file.absolutePath, png.absolutePath, maxDimension = 512))
                 // Independently exercise the embedded Rasterio binding on the original source dataset.
                 val rasterioDetails = PythonEngine.rasterioMetadata(this, file.absolutePath)
                 val rasterioReady = !rasterioDetails.startsWith("Rasterio metadata failed:")
