@@ -231,7 +231,6 @@ jobs:
           gradle-version: "8.9"
 
       - name: Prepare persistent APK signing key
-        if: ${{ secrets.AGIS_KEYSTORE_BASE64 != '' }}
         shell: bash
         env:
           AGIS_KEYSTORE_BASE64: ${{ secrets.AGIS_KEYSTORE_BASE64 }}
@@ -240,6 +239,10 @@ jobs:
           AGIS_KEY_PASSWORD: ${{ secrets.AGIS_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${AGIS_KEYSTORE_BASE64:-}" ]]; then
+            echo "::warning::Persistent signing secrets are not configured; this APK will use temporary debug signing."
+            exit 0
+          fi
           test -n "$AGIS_KEYSTORE_PASSWORD"
           test -n "$AGIS_KEY_ALIAS"
           test -n "$AGIS_KEY_PASSWORD"
