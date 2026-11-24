@@ -3942,23 +3942,110 @@ class MainActivity : Activity() {
         active = layers.indexOf(layer).coerceAtLeast(0)
         val fields = layer.features.flatMap { it.attributes.keys }.distinct()
         val field = fields.firstOrNull { it.equals("class_name", true) || it.equals("class", true) } ?: fields.firstOrNull() ?: "class_name"
-        val values = layer.features.map { it.attributes[field].orEmpty() }.filter { it.isNotBlank() }.distinct().sorted()
-        val summary = values.joinToString("\n") { cls -> "$cls  •  ${layer.features.count { it.attributes[field] == cls }} polygon(s)" }
-        val actions = arrayOf("Rename class", "Merge two classes", "Delete class", "Split class", "Draw another polygon", "Export training Shapefile", "Export signature JSON")
-        AlertDialog.Builder(this).setTitle("Training Samples • ${layer.name}")
-            .setMessage("Class field: $field\n\n" + (summary.ifBlank { "No class values found. Use class_name for new samples." }))
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> chooseTrainingClass(layer, field, values) { old -> promptText("Rename class", old) { new -> layer.features.filter { it.attributes[field] == old }.forEach { it.attributes[field] = new }; refresh(); openTrainingSampleManager(layer) } }
-                    1 -> mergeTrainingClasses(layer, field, values)
-                    2 -> chooseTrainingClass(layer, field, values) { cls -> AlertDialog.Builder(this).setMessage("Delete all polygons in class '$cls'?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> layer.features.removeAll { it.attributes[field] == cls }; refresh(); openTrainingSampleManager(layer) }.show() }
-                    3 -> splitTrainingClass(layer, field, values)
-                    4 -> { createTrainingSampleLayer(); }
-                    5 -> exportVector("Shapefile")
-                    6 -> exportTrainingSignatures(layer, field)
+        val palette = listOf(0xffb45f83.toInt(), 0xff2d83bd.toInt(), 0xff20b9a8.toInt(), 0xff69a843.toInt(), 0xffe0a52f.toInt(), 0xff9b59b6.toInt(), 0xffd66b43.toInt(), 0xff7186a6.toInt())
+        val classes = layer.features.map { it.attributes[field].orEmpty() }.filter { it.isNotBlank() }.distinct().sorted()
+        val dialog = android.app.Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            setBackgroundColor(0xfff3f5f7.toInt())
+        }
+        val titleBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(4), dp(4)); setBackgroundColor(0xffe3e8ed.toInt())
+        }
+        titleBar.addView(TextView(this).apply {
+            text = "▦  Training Sample Manager"; textSize = 15f
+            setTextColor(0xff263746.toInt()); setTypeface(null, android.graphics.Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, dp(38), 1f))
+        titleBar.addView(TextView(this).apply {
+            text = "✕"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(0xff405363.toInt())
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        root.addView(titleBar)
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(4), dp(2), dp(4)); setBackgroundColor(0xfff8fafb.toInt())
+        }
+        fun toolButton(symbol: String, label: String, action: () -> Unit) {
+            toolbar.addView(TextView(this).apply {
+                text = symbol; textSize = 19f; gravity = Gravity.CENTER
+                setTextColor(0xff30495c.toInt()); background = rounded(0xffe8edf1.toInt(), dp(4))
+                contentDescription = label; setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(dp(38), dp(36)).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        fun reopen(action: () -> Unit) { dialog.dismiss(); action() }
+        toolButton("＋", "Create training polygon") { reopen { createTrainingSampleLayer() } }
+        toolButton("▣", "Load existing samples") { reopen { openData() } }
+        toolButton("▤", "Export training Shapefile") { reopen { exportVector("Shapefile") } }
+        toolButton("↻", "Refresh class list") { reopen { openTrainingSampleManager(layer) } }
+        toolButton("✎", "Rename class") { reopen { chooseTrainingClass(layer, field, classes) { old -> promptText("Rename class", old) { new -> layer.features.filter { it.attributes[field] == old }.forEach { it.attributes[field] = new }; refresh(); openTrainingSampleManager(layer) } } } }
+        toolButton("⇄", "Merge classes") { reopen { mergeTrainingClasses(layer, field, classes) } }
+        toolButton("−", "Delete class") { reopen { chooseTrainingClass(layer, field, classes) { cls -> AlertDialog.Builder(this).setMessage("Delete all polygons in class '$cls'?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> layer.features.removeAll { it.attributes[field] == cls }; refresh(); openTrainingSampleManager(layer) }.show() } } }
+        toolButton("⑂", "Split class") { reopen { splitTrainingClass(layer, field, classes) } }
+        toolButton("Σ", "Export signatures") { reopen { exportTrainingSignatures(layer, field) } }
+        root.addView(toolbar)
+        root.addView(View(this).apply { setBackgroundColor(0xffb7c2cc.toInt()) }, LinearLayout.LayoutParams(-1, dp(1)))
+        val tableScroll = HorizontalScrollView(this).apply { isFillViewport = true }
+        val table = android.widget.TableLayout(this).apply { isStretchAllColumns = true; setBackgroundColor(0xffffffff.toInt()) }
+        val header = android.widget.TableRow(this).apply { setBackgroundColor(0xffe8edf1.toInt()) }
+        listOf("ID", "Class Name", "Value", "Color", "Count").forEach { name ->
+            header.addView(TextView(this).apply {
+                text = name; textSize = 11f; setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(0xff263746.toInt()); gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(7), dp(8), dp(7), dp(8))
+            })
+        }
+        table.addView(header)
+        classes.forEachIndexed { index, cls ->
+            val count = layer.features.count { it.attributes[field] == cls }
+            val value = layer.features.firstOrNull { it.attributes[field] == cls }?.attributes
+                ?.entries?.firstOrNull { it.key.equals("value", true) || it.key.equals("class_value", true) }?.value
+                ?: (index + 1).toString()
+            val row = android.widget.TableRow(this).apply {
+                setBackgroundColor(if (index % 2 == 0) 0xffffffff.toInt() else 0xfff5f7f9.toInt())
+                setOnClickListener { chooseTrainingClass(layer, field, classes) { selected -> promptText("Class: $selected", selected) { renamed -> layer.features.filter { it.attributes[field] == selected }.forEach { it.attributes[field] = renamed }; refresh(); dialog.dismiss(); openTrainingSampleManager(layer) } } }
+            }
+            listOf((index + 1).toString(), cls, value, "", count.toString()).forEachIndexed { col, text ->
+                val cell = TextView(this).apply {
+                    this.text = text; textSize = 11f; setTextColor(0xff263746.toInt())
+                    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(7), dp(7), dp(7), dp(7))
+                    if (col == 3) {
+                        text = "      "
+                        background = rounded(palette[index % palette.size], dp(2))
+                        setPadding(dp(4), dp(5), dp(4), dp(5))
+                    }
+                    minWidth = when (col) { 0 -> dp(34); 1 -> dp(150); 2 -> dp(60); 3 -> dp(48); else -> dp(55) }
                 }
-            }.setNegativeButton("Load existing samples") { _, _ -> openGdbFolder() }
-            .setNeutralButton("Close", null).show()
+                row.addView(cell)
+            }
+            table.addView(row)
+            table.addView(View(this).apply { setBackgroundColor(0xffe3e8ed.toInt()) }, android.widget.TableLayout.LayoutParams(-1, dp(1)))
+        }
+        if (classes.isEmpty()) {
+            table.addView(android.widget.TableRow(this).apply {
+                addView(TextView(this@MainActivity).apply { text = "No training classes yet. Use + to draw polygon samples."; setTextColor(0xff526575.toInt()); setPadding(dp(12), dp(18), dp(12), dp(18)) },
+                    android.widget.TableRow.LayoutParams(5))
+            })
+        }
+        tableScroll.addView(table)
+        root.addView(tableScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(TextView(this).apply {
+            text = "Layer: ${layer.name}    •    Class field: $field    •    Total polygons: ${layer.features.size}"
+            textSize = 10f; setTextColor(0xff526575.toInt()); setPadding(dp(6), dp(7), dp(6), dp(2))
+        })
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setOnShowListener {
+            val width = (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtLeast(dp(430)).coerceAtMost(resources.displayMetrics.widthPixels - dp(24))
+            val height = (resources.displayMetrics.heightPixels * 0.68f).toInt().coerceAtLeast(dp(300)).coerceAtMost(resources.displayMetrics.heightPixels - dp(40))
+            dialog.window?.setLayout(width, height)
+        }
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtLeast(dp(430)).coerceAtMost(resources.displayMetrics.widthPixels - dp(24)),
+            (resources.displayMetrics.heightPixels * 0.68f).toInt().coerceAtLeast(dp(300)).coerceAtMost(resources.displayMetrics.heightPixels - dp(40))
+        )
     }
 
     private fun exportTrainingSignatures(layer: GisLayer, field: String) {
