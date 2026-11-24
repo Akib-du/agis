@@ -72,8 +72,7 @@ object VectorAnalysis {
             }
         }
         val all=UnaryUnionOp.union(a.features.map{it.geometry}+b.features.map{it.geometry})
-        val covered=if(out.isEmpty()) all.factory.createGeometryCollection() else UnaryUnionOp.union(out.map{it.geometry})
-        val remainder=all.difference(covered)
+        val remainder=if(out.isEmpty()) all else all.difference(UnaryUnionOp.union(out.map{it.geometry}))
         if(!remainder.isEmpty) out.add(GisFeature(geometry=remainder,attributes=linkedMapOf()))
         return GisLayer(name="${a.name}_Union",geometryType=out.firstOrNull()?.geometry?.geometryType ?: "Geometry",crs=a.crs,features=out)
     }
