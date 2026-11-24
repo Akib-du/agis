@@ -9,7 +9,10 @@ data class GisFeature(val id:String=UUID.randomUUID().toString(), var geometry:G
                       val attributes:LinkedHashMap<String,String> = linkedMapOf())
 data class GisLayer(var id:String=UUID.randomUUID().toString(), var name:String, var geometryType:String,
                     val features:MutableList<GisFeature> = mutableListOf(), var visible:Boolean=true,
-                    var crs:String="EPSG:4326", val symbology:GisVectorStyle=GisVectorStyle())
+                    var crs:String="EPSG:4326", val symbology:GisVectorStyle=GisVectorStyle(),
+                    var sourceFormat:String="", var sourcePath:String="", var sourceUri:String="",
+                    var sourceLayerName:String="", var sourceTreeUri:String="", var sourceRelativePath:String="",
+                    var sourceContainerPath:String="")
 
 data class GisVectorStyle(
     var renderer:Int=0, var attributeField:String="", var colorRamp:Int=0, var classCount:Int=5,
