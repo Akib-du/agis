@@ -333,13 +333,14 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
     JNIEnv* env, jobject, jstring jpath, jstring joutPath,
-    jint jz, jint jx, jint jy, jint jband, jint jrenderer,
-    jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount) {
+    jint jz, jint jx, jint jy, jint jband, jint jredBand, jint jgreenBand, jint jblueBand,
+    jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customText = jstringValue(env, jcustomColors);
     const int z = static_cast<int>(jz), x = static_cast<int>(jx), y = static_cast<int>(jy);
     const int selectedBand = static_cast<int>(jband);
+    const int rgbBands[3] = {static_cast<int>(jredBand), static_cast<int>(jgreenBand), static_cast<int>(jblueBand)};
     const int renderer = static_cast<int>(jrenderer), ramp = static_cast<int>(jramp);
     const bool reverse = jreverse == JNI_TRUE;
     const int classes = std::max(2, std::min(20, static_cast<int>(jclassCount)));
@@ -350,7 +351,9 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
         path.c_str(), GDAL_OF_READONLY | GDAL_OF_RASTER, nullptr, nullptr, nullptr));
     if (!src) return env->NewStringUTF("ERROR: GDAL could not open source raster.");
     const int bandCount = src->GetRasterCount();
-    if (bandCount < 1 || selectedBand < 1 || selectedBand > bandCount) {
+    if (bandCount < 1 || selectedBand < 1 || selectedBand > bandCount ||
+        rgbBands[0] < 1 || rgbBands[0] > bandCount || rgbBands[1] < 1 || rgbBands[1] > bandCount ||
+        rgbBands[2] < 1 || rgbBands[2] > bandCount) {
         GDALClose(src); return env->NewStringUTF("ERROR: Invalid raster band.");
     }
     const double origin = 20037508.342789244;
@@ -423,12 +426,12 @@ Java_com_agis_app_GdalEngine_nativeRenderRasterTile(
         return env->NewStringUTF("ERROR: GDAL could not reproject this raster tile.");
     }
     const bool single = (renderer == 1 || renderer == 2 || renderer == 3);
-    const int displayBands = single ? 1 : std::min(3, bandCount);
+    const int displayBands = single ? 1 : 3;
     std::vector<std::vector<float>> values(displayBands, std::vector<float>(256 * 256));
     std::vector<double> mins(displayBands), maxs(displayBands), nodata(displayBands);
     std::vector<int> hasNodata(displayBands, FALSE);
     for (int i = 0; i < displayBands; ++i) {
-        const int sourceBand = single ? selectedBand : i + 1;
+        const int sourceBand = single ? selectedBand : rgbBands[i];
         GDALRasterBand* srcBand = src->GetRasterBand(sourceBand);
         GDALRasterBand* tileBand = warped->GetRasterBand(sourceBand);
         double mm[2] = {0.0, 0.0};
