@@ -910,6 +910,15 @@ def calculate_spectral_indices(inputs_json, selected_json, output_dir):
         "NDSI": ({"Green", "SWIR1"}, lambda b: (b["Green"] - b["SWIR1"]) / (b["Green"] + b["SWIR1"])),
         "UI": ({"SWIR2", "NIR"}, lambda b: (b["SWIR2"] - b["NIR"]) / (b["SWIR2"] + b["NIR"])),
         "NDTI": ({"SWIR1", "SWIR2"}, lambda b: (b["SWIR1"] - b["SWIR2"]) / (b["SWIR1"] + b["SWIR2"])),
+        "NBR2": ({"SWIR1", "SWIR2"}, lambda b: (b["SWIR1"] - b["SWIR2"]) / (b["SWIR1"] + b["SWIR2"])),
+        "AWEI_sh": ({"Blue", "Green", "NIR", "SWIR1", "SWIR2"}, lambda b: b["Blue"] + 2.5*b["Green"] - 1.5*(b["NIR"] + b["SWIR1"]) - 0.25*b["SWIR2"]),
+        "AWEI_nsh": ({"Green", "NIR", "SWIR1", "SWIR2"}, lambda b: 4.0*(b["Green"] - b["SWIR1"]) - (0.25*b["NIR"] + 2.75*b["SWIR2"])),
+        "BAI": ({"Red", "NIR"}, lambda b: 1.0 / ((0.1-b["Red"])**2 + (0.06-b["NIR"])**2)),
+        "IBI": ({"Green", "Red", "NIR", "SWIR1"}, lambda b: (((b["SWIR1"]-b["NIR"])/(b["SWIR1"]+b["NIR"])) - (0.5*((1.5*(b["NIR"]-b["Red"])/(b["NIR"]+b["Red"]+0.5)) + ((b["Green"]-b["SWIR1"])/(b["Green"]+b["SWIR1"])))) ) / (((b["SWIR1"]-b["NIR"])/(b["SWIR1"]+b["NIR"])) + (0.5*((1.5*(b["NIR"]-b["Red"])/(b["NIR"]+b["Red"]+0.5)) + ((b["Green"]-b["SWIR1"])/(b["Green"]+b["SWIR1"])))) )),
+        "NIRv": ({"Red", "NIR"}, lambda b: ((b["NIR"]-b["Red"])/(b["NIR"]+b["Red"])) * b["NIR"]),
+        "VARI": ({"Blue", "Green", "Red"}, lambda b: (b["Green"]-b["Red"])/(b["Green"]+b["Red"]-b["Blue"])),
+        "NDGI": ({"Green", "Red"}, lambda b: (b["Green"]-b["Red"])/(b["Green"]+b["Red"])),
+        "RVI": ({"Red", "NIR"}, lambda b: b["NIR"]/b["Red"]),
     }
     unknown = [name for name in selected if name not in formulas]
     if unknown:
