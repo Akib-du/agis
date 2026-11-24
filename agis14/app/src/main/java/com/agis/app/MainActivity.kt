@@ -1669,13 +1669,13 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     hideToolProgress()
                     if(scenes.isEmpty()) { message("No scenes found. Widen the date range or increase cloud cover."); return@runOnUiThread }
-                    chooseSatelliteScene(scenes,si)
+                    chooseSatelliteScene(scenes,si,geom)
                 }
             } catch(e:Exception) { runOnUiThread { hideToolProgress(); message("Satellite search failed:\n"+e.message) } }
         }.start()
     }
 
-    private fun chooseSatelliteScene(scenes:List<org.json.JSONObject>, si:Int) {
+    private fun chooseSatelliteScene(scenes:List<org.json.JSONObject>, si:Int, aoi:org.json.JSONObject) {
         val scroll=ScrollView(this)
         val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(6),dp(10),dp(8)) }
         scroll.addView(list)
@@ -1706,7 +1706,7 @@ class MainActivity : Activity() {
             info.addView(TextView(this).apply { text="$date  •  $cloudText"; textSize=10f; setTextColor(uiMuted); setPadding(0,dp(4),0,0) })
             info.addView(TextView(this).apply { text=props.optString("platform").uppercase(Locale.ROOT)+"  •  Tap to select"; textSize=9f; setTextColor(0xff83b9df.toInt()); setPadding(0,dp(3),0,0) })
             row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
-            row.setOnClickListener { dialog.dismiss(); chooseSatelliteBands(scene,si) }
+            row.setOnClickListener { dialog.dismiss(); chooseSatelliteBands(scene,si,aoi) }
             list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
             val thumbnailUrl=previewUrl
             if(thumbnailUrl!=null) Thread {
@@ -1721,7 +1721,7 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun chooseSatelliteBands(scene:org.json.JSONObject, si:Int) {
+    private fun chooseSatelliteBands(scene:org.json.JSONObject, si:Int, aoi:org.json.JSONObject) {
         val bands=if(si==0) listOf("coastal","blue","green","red","rededge1","rededge2","rededge3","nir","nir08","nir09","swir16","swir22","scl")
             else listOf("coastal","blue","green","red","nir08","swir16","swir22","lwir11","qa_pixel","qa_radsat")
         val checked=BooleanArray(bands.size) { bands[it] in listOf("red","green","blue","nir","swir16") }
@@ -1729,8 +1729,8 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel",null).setPositiveButton("Download") { _,_ ->
                 val selected=bands.indices.filter { checked[it] }.map { bands[it] }
                 if(selected.isEmpty()) { message("Select at least one band."); return@setPositiveButton }
-                if(selected.size>6) { message("Select up to 6 bands per download."); return@setPositiveButton }
-                downloadSatelliteScene(scene,selected)
+                // Bands are downloaded and clipped sequentially; do not impose an arbitrary six-band cap.
+                downloadSatelliteScene(scene,selected,aoi)
             }.show()
     }
 
@@ -1746,8 +1746,8 @@ class MainActivity : Activity() {
         return runCatching { org.json.JSONObject(raw).optString("href").takeIf { it.isNotBlank() } ?: raw.trim().trim('"') }.getOrElse { raw.trim().trim('"') }
     }
 
-    private fun downloadSatelliteScene(scene:org.json.JSONObject, bands:List<String>) {
-        showToolProgress("Downloading satellite bands…")
+    private fun downloadSatelliteScene(scene:org.json.JSONObject, bands:List<String>, aoi:org.json.JSONObject) {
+        showToolProgress("Downloading and clipping satellite bands…")
         Thread {
             try {
                 val id=scene.optString("id","scene").replace(Regex("[^A-Za-z0-9_-]"),"_")
@@ -1788,12 +1788,27 @@ class MainActivity : Activity() {
                     val sig=ByteArray(4); val n=out.inputStream().use { it.read(sig) }
                     val valid=n==4 && ((sig[0]==0x49.toByte() && sig[1]==0x49.toByte() && sig[2]==0x2a.toByte() && sig[3]==0.toByte()) || (sig[0]==0x4d.toByte() && sig[1]==0x4d.toByte() && sig[2]==0.toByte() && sig[3]==0x2a.toByte()))
                     if(!valid || out.length()<1024) { out.delete(); error("Band "+band+" is not a valid TIFF."); }
-                    files.add(out to (date+" "+id+" "+band))
+                    // Clip every downloaded band to the exact AOI polygon before it is imported.
+                    val clipped=File(dir,id+"_"+band+"_AOI.tif")
+                    val feature=org.json.JSONObject()
+                        .put("type","Feature")
+                        .put("geometry",aoi)
+                        .put("properties",org.json.JSONObject())
+                    showToolProgress("Clipping band ${bandIndex+1}/${bands.size}: $band to AOI…")
+                    PythonEngine.rasterClipByLayer(
+                        this, out.absolutePath, clipped.absolutePath, feature.toString(), "mask"
+                    )
+                    if(!clipped.exists() || clipped.length()<1024) {
+                        clipped.delete()
+                        error("AOI clipping failed for band $band; no unclipped image was imported.")
+                    }
+                    out.delete()
+                    files.add(clipped to (date+" "+id+" "+band+" AOI"))
                 }
                 runOnUiThread {
                     hideToolProgress()
                     files.forEach { importRaster(it.first,it.second) }
-                    message("Downloaded "+files.size+" GeoTIFF band(s) to:\n"+dir.absolutePath+"\n\nAOI filters scene search; original full scene tiles are downloaded, not AOI-clipped.")
+                    message("Downloaded and AOI-clipped "+files.size+" GeoTIFF band(s). Only pixels inside your AOI are kept in the output rasters.")
                 }
             } catch(e:Exception) { runOnUiThread { hideToolProgress(); message("Satellite download failed:\n"+e.message) } }
         }.start()
