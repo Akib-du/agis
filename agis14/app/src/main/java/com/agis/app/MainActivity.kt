@@ -127,6 +127,9 @@ class MainActivity : Activity() {
 
     private var pendingExternalRaster: Uri? = null
     private var pendingImageryPolygon: List<LatLng>? = null
+    private var pendingTrainingClass: String? = null
+    private var pendingSignatureText: String? = null
+    private val signatureSaveCode = 29
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -473,14 +476,15 @@ class MainActivity : Activity() {
                 Triple("⬡", "Buffer") { buffer() }, Triple("▱", "Clip") { clip() }, Triple("⊗", "Intersect") { analysisMenu() },
                 Triple("∪", "Union") { analysisMenu() }, Triple("⛓", "Spatial Join") { analysisMenu() },
                 Triple("◈", "Dissolve") { analysisMenu() }, Triple("Σ", "Proximity") { analysisMenu() },
-                Triple("▤", "Statistics") { rasterToolbox() }, Triple("⌨", "Python Window") { showPythonWindow() },
-                Triple("⌄", "More") { analysisMenu() }
+                Triple("◉", "NDI Calculation") { ndiCalculationDialog() }, Triple("▤", "Statistics") { rasterToolbox() },
+                Triple("⌨", "Python Window") { showPythonWindow() }, Triple("⌄", "More") { analysisMenu() }
             )
             "Imagery" -> listOf(
                 Triple("▧", "Calculator") { rasterToolbox() }, Triple("▥", "Reclassify") { rasterToolbox() },
-                Triple("◉", "NDVI") { rasterToolbox() }, Triple("✣", "Combination") { rasterToolbox() },
-                Triple("▦", "Classification") { rasterToolbox() }, Triple("☼", "Enhancement") { rasterToolbox() },
-                Triple("▩", "Band Composite") { rasterCompositeDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
+                Triple("◉", "NDI Calculation") { ndiCalculationDialog() }, Triple("▦", "Supervised Classification") { supervisedClassificationDialog() },
+                Triple("▤", "Training Sample Manager") { trainingSampleManager() }, Triple("☼", "Enhancement") { rasterToolbox() },
+                Triple("▩", "Composite Raster") { compositeRasterStackDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() },
+                Triple("🎨", "Symbology") { chooseRasterSymbology() }, Triple("⌄", "More") { rasterToolbox() }
             )
             "Data" -> listOf(
                 Triple("＋", "Add Data") { openData() }, Triple("🌐", "Download DEM") { openOpenTopographyDialog() }, Triple("🛰", "Download Imagery") { openSatelliteImageryDialog() }, Triple("📁", "Add Folder") { openGdbFolder() },
@@ -1082,7 +1086,13 @@ class MainActivity : Activity() {
             }
             else -> return
         }
-        layers[active].features.add(GisFeature(geometry = geometry, attributes = linkedMapOf("id" to (layers[active].features.size + 1).toString())))
+        val attributes = linkedMapOf("id" to (layers[active].features.size + 1).toString())
+        pendingTrainingClass?.let { attributes["class_name"] = it }
+        layers[active].features.add(GisFeature(geometry = geometry, attributes = attributes))
+        if (pendingTrainingClass != null) {
+            status.text = "Training polygon added • class: ${pendingTrainingClass}"
+            pendingTrainingClass = null
+        }
         render(); refresh()
     }
 
@@ -1258,6 +1268,7 @@ class MainActivity : Activity() {
                 webMapSaveCode -> { val source = pendingWebMapFile ?: error("Web map HTML output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Web map HTML exported: ${displayName(uri)}"; pendingWebMapFile = null }
                 exportCode -> { val source = pendingExportFile ?: error("Export output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Export saved: ${displayName(uri)}"; pendingExportFile = null }
                 rasterSaveCode -> { val source = pendingRasterOutput ?: error("Raster output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Raster output saved: ${displayName(uri)}"; pendingRasterOutput = null }
+                signatureSaveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingSignatureText ?: "{}").toByteArray(Charsets.UTF_8)) }; pendingSignatureText = null; status.text = "Training signature JSON exported: ${displayName(uri)}" }
                 kmlCode -> { contentResolver.openOutputStream(uri)!!.use { it.write((pendingDocument ?: "").toByteArray()) }; status.text = "KML exported" }
                 openCode -> {
                     runCatching {
@@ -3611,6 +3622,8 @@ class MainActivity : Activity() {
         Triple("Raster Analysis", "Clip Raster", "Clip a raster using a vector layer or extent."),
         Triple("Raster Analysis", "Resample Raster", "Change raster cell size."),
         Triple("Raster Analysis", "Band Statistics", "Calculate raster band statistics."),
+        Triple("Raster Analysis", "NDI Calculation", "Calculate multiple spectral indices from selected raster bands."),
+        Triple("Raster Analysis", "Composite Raster", "Stack selected raster bands into one multiband GeoTIFF."),
         Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygon features."),
         Triple("Conversion", "Polygon to Raster", "Rasterize vector features to GeoTIFF."),
         Triple("Conversion", "Raster Format Conversion", "Convert raster datasets to GeoTIFF, PNG, JPEG or VRT."),
@@ -3634,6 +3647,8 @@ class MainActivity : Activity() {
             "Clip Raster" -> rasterToolbox()
             "Resample Raster" -> rasterToolbox()
             "Band Statistics" -> rasterToolbox()
+            "NDI Calculation" -> ndiCalculationDialog()
+            "Composite Raster" -> compositeRasterStackDialog()
             "Raster Format Conversion" -> rasterToolbox()
             "Raster to Polygon" -> rasterToPolygonTool()
             "Polygon to Raster" -> vectorToRasterTool()
@@ -3702,10 +3717,271 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun ndiCalculationDialog() {
+        if (rasters.isEmpty()) { message("Load imagery rasters first."); return }
+        val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        if (available.isEmpty()) { message("No readable raster source is available. Re-add the imagery."); return }
+        val bandNames = listOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
+        val indices = listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI", "EVI", "SAVI", "GNDVI", "NDRE", "NBR", "NDSI", "UI", "NDTI")
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        val scroll = ScrollView(this).apply { addView(panel) }
+        val selectors = linkedMapOf<String, Spinner>()
+        val bandNumbers = linkedMapOf<String, EditText>()
+        panel.addView(TextView(this).apply { text = "INPUT BAND MAPPING"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()) })
+        bandNames.forEach { band ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = band; textSize = 11f; setTextColor(uiText) }, LinearLayout.LayoutParams(dp(68), -2))
+            val spinner = Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("— Not assigned —") + available.map { it.name })
+            }
+            selectors[band] = spinner
+            row.addView(spinner, LinearLayout.LayoutParams(0, dp(42), 1f))
+            val bandNo = EditText(this).apply {
+                setText("1"); hint = "Band"; textSize = 11f; inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true); setTextColor(uiText); setBackgroundColor(0xff304354.toInt())
+            }
+            bandNumbers[band] = bandNo
+            row.addView(bandNo, LinearLayout.LayoutParams(dp(48), dp(40)).apply { leftMargin = dp(5) })
+            panel.addView(row)
+        }
+        panel.addView(TextView(this).apply { text = "SELECT INDICES (MULTI-SELECT)"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()); setPadding(0, dp(12), 0, dp(5)) })
+        val checks = linkedMapOf<String, CheckBox>()
+        indices.forEach { index ->
+            val check = CheckBox(this).apply { text = index; textSize = 12f; setTextColor(uiText); isChecked = index in listOf("NDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "BSI") }
+            checks[index] = check; panel.addView(check)
+        }
+        val outputName = EditText(this).apply { setText("Spectral_Indices"); hint = "Output folder name"; setTextColor(uiText) }
+        panel.addView(TextView(this).apply { text = "OUTPUT PREFIX"; textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(8), 0, dp(2)) })
+        panel.addView(outputName)
+        AlertDialog.Builder(this).setTitle("NDI Calculation").setView(scroll)
+            .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
+                val selected = checks.filterValues { it.isChecked }.keys.toList()
+                if (selected.isEmpty()) { message("Select at least one index."); return@setPositiveButton }
+                val required = when {
+                    selected.any { it in listOf("BSI") } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
+                    selected.any { it in listOf("NBR", "UI") } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
+                    selected.any { it == "NDRE" } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
+                    selected.any { it in listOf("NDVI", "SAVI", "EVI", "GNDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "NDSI", "NDTI") } -> setOf("Blue", "Green", "Red", "NIR", "SWIR1", "SWIR2")
+                    else -> emptySet()
+                }
+                val inputs = JSONObject()
+                for (band in bandNames) {
+                    val idx = selectors[band]!!.selectedItemPosition
+                    if (idx > 0) {
+                        val layer = available[idx - 1]
+                        val number = bandNumbers[band]!!.text.toString().toIntOrNull() ?: 1
+                        inputs.put(band, JSONObject().put("path", layer.sourcePath).put("band", number))
+                    }
+                }
+                val missing = required.filterNot { inputs.has(it) }
+                if (missing.isNotEmpty()) { message("Assign raster input(s) for: " + missing.joinToString(", ")); return@setPositiveButton }
+                val folder = File(cacheDir, "agis_ndi_${System.currentTimeMillis()}").apply { mkdirs() }
+                status.text = "Calculating ${selected.size} spectral indices…"; showToolProgress("Calculating spectral indices")
+                Thread {
+                    val result = runCatching { PythonEngine.calculateSpectralIndices(this, inputs.toString(), org.json.JSONArray(selected).toString(), folder.absolutePath) }
+                    runOnUiThread {
+                        hideToolProgress()
+                        result.onSuccess {
+                            selected.forEach { name ->
+                                val file = File(folder, "$name.tif")
+                                if (file.exists() && file.length() > 0L) importRaster(file, "${outputName.text.toString().ifBlank { "Spectral_Indices" }}_$name")
+                            }
+                            status.text = "NDI Calculation complete • ${selected.size} output raster(s) added"
+                        }.onFailure { status.text = "NDI calculation failed"; message("NDI Calculation failed:\n${it.message}") }
+                    }
+                }.start()
+            }.show()
+    }
+
+    private fun compositeRasterStackDialog() {
+        val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        if (available.size < 2) { message("Load at least two raster inputs before creating a composite stack."); return }
+        val selected = BooleanArray(available.size) { it == available.first() || it == available.getOrNull(1) }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(6)) }
+        val output = EditText(this).apply { setText("Composite_Stack"); hint = "Output raster name"; setTextColor(uiText) }
+        panel.addView(TextView(this).apply { text = "Select raster layers/bands to stack. Each selected layer contributes its first band; inputs are aligned to the first selected raster."; textSize = 11f; setTextColor(uiMuted) })
+        panel.addView(output)
+        val list = available.mapIndexed { i, raster -> "${raster.name}  •  Band 1" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Composite Raster")
+            .setMultiChoiceItems(list, selected) { _, which, checked -> selected[which] = checked }
+            .setView(panel)
+            .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
+                val chosen = available.indices.filter { selected[it] }
+                if (chosen.size < 2) { message("Select at least two input rasters."); return@setPositiveButton }
+                val inputs = org.json.JSONArray()
+                chosen.forEach { i -> inputs.put(JSONObject().put("path", available[i].sourcePath).put("band", 1).put("name", available[i].name)) }
+                val file = File(cacheDir, "agis_composite_${System.currentTimeMillis()}.tif")
+                status.text = "Stacking ${chosen.size} raster bands…"; showToolProgress("Building raster stack")
+                Thread {
+                    val result = runCatching { PythonEngine.rasterCompositeStack(this, inputs.toString(), file.absolutePath) }
+                    runOnUiThread {
+                        hideToolProgress()
+                        result.onSuccess { importRaster(file, output.text.toString().ifBlank { "Composite_Stack" }); status.text = "Composite raster created • ${chosen.size} bands" }
+                            .onFailure { status.text = "Composite failed"; message("Composite Raster failed:\n${it.message}") }
+                    }
+                }.start()
+            }.show()
+    }
+
+    private fun supervisedClassificationDialog() {
+        val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        if (available.isEmpty()) { message("Load an input satellite imagery raster first."); return }
+        val polygonLayers = layers.filter { it.features.any { f -> f.geometry.geometryType in listOf("Polygon", "MultiPolygon") } }
+        if (polygonLayers.isEmpty()) { message("Load or digitize polygon training samples first. Use Training Sample Manager to create them."); return }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        fun heading(text: String) { panel.addView(TextView(this).apply { this.text = text; textSize = 10f; setTextColor(0xff83b9df.toInt()); setPadding(0, dp(8), 0, dp(3)) }) }
+        fun spinner(items: List<String>) = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items) }
+        heading("INPUT IMAGERY")
+        val rasterSpinner = spinner(available.map { it.name }); panel.addView(rasterSpinner)
+        heading("TRAINING SAMPLE POLYGON LAYER")
+        val sampleSpinner = spinner(polygonLayers.map { it.name }); panel.addView(sampleSpinner)
+        heading("CLASS FIELD")
+        val fields = polygonLayers.first().features.flatMap { it.attributes.keys }.distinct()
+        val fieldSpinner = spinner(fields.ifEmpty { listOf("class_name") }); panel.addView(fieldSpinner)
+        sampleSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val values = polygonLayers[position].features.flatMap { it.attributes.keys }.distinct().ifEmpty { listOf("class_name") }
+                fieldSpinner.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, values)
+            }
+        }
+        heading("CLASSIFICATION METHOD")
+        val method = spinner(listOf("Random Forest", "Support Vector Machine (SVM)", "Maximum Likelihood")); panel.addView(method)
+        heading("OUTPUT RASTER")
+        val output = EditText(this).apply { setText("Supervised_LULC"); setTextColor(uiText) }; panel.addView(output)
+        AlertDialog.Builder(this).setTitle("Supervised Classification").setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
+                val raster = available[rasterSpinner.selectedItemPosition]
+                val samples = polygonLayers[sampleSpinner.selectedItemPosition]
+                val field = fieldSpinner.selectedItem?.toString().orEmpty()
+                if (field.isBlank() || samples.features.any { it.attributes[field].isNullOrBlank() }) {
+                    message("The selected class field must contain a class value for every training polygon."); return@setPositiveButton
+                }
+                val file = File(cacheDir, "agis_lulc_${System.currentTimeMillis()}.tif")
+                val geoJson = GeoJson.encode(samples)
+                val methodName = method.selectedItem.toString()
+                status.text = "Training ${methodName} classifier…"; showToolProgress("Supervised classification running")
+                Thread {
+                    val result = runCatching { PythonEngine.supervisedClassification(this, raster.sourcePath, geoJson, field, methodName, file.absolutePath) }
+                    runOnUiThread {
+                        hideToolProgress()
+                        result.onSuccess { importRaster(file, output.text.toString().ifBlank { "Supervised_LULC" }); status.text = "Supervised classification complete • output added" }
+                            .onFailure { status.text = "Classification failed"; message("Supervised classification failed:\n${it.message}") }
+                    }
+                }.start()
+            }.show()
+    }
+
+    private fun trainingSampleManager() {
+        if (layers.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Training Sample Manager")
+                .setMessage("Load an existing polygon training-sample Shapefile/GeoPackage using Add Data or create a new polygon sample layer.")
+                .setPositiveButton("Load existing samples") { _, _ -> openData() }
+                .setNeutralButton("Create sample layer") { _, _ -> createTrainingSampleLayer() }
+                .setNegativeButton("Close", null).show()
+            return
+        }
+        val polygonLayers = layers.filter { it.features.any { f -> f.geometry.geometryType in listOf("Polygon", "MultiPolygon") } }
+        val choices = listOf("Create new training sample layer") + polygonLayers.map { it.name }
+        AlertDialog.Builder(this).setTitle("Training Sample Manager")
+            .setItems(choices.toTypedArray()) { _, which ->
+                if (which == 0) createTrainingSampleLayer() else openTrainingSampleManager(polygonLayers[which - 1])
+            }.setNegativeButton("Load existing samples") { _, _ -> openData() }.show()
+    }
+
+    private fun createTrainingSampleLayer() {
+        val existing = layers.firstOrNull { it.name == "Training_Samples" && it.geometryType in listOf("Polygon", "MultiPolygon") }
+        val layer = existing ?: GisLayer(name = "Training_Samples", geometryType = "Polygon").also { layers.add(it) }
+        active = layers.indexOf(layer); selectedLayer = active; selectedFeature = -1
+        val className = EditText(this).apply { hint = "Class name (e.g. Water, Forest, Built-up)"; setTextColor(uiText) }
+        AlertDialog.Builder(this).setTitle("Draw Training Polygon").setMessage("Enter the land-cover class, then digitize a polygon on the map.")
+            .setView(className).setNegativeButton("Cancel", null).setPositiveButton("Start drawing") { _, _ ->
+                val value = className.text.toString().trim()
+                if (value.isBlank()) { message("Enter a class name first."); return@setPositiveButton }
+                pendingTrainingClass = value
+                sketch.clear(); mode = "Polygon"; refresh(); render()
+                status.text = "Draw training polygon • class: $value • tap vertices, then Finish Sketch"
+            }.show()
+    }
+
+    private fun openTrainingSampleManager(layer: GisLayer) {
+        active = layers.indexOf(layer).coerceAtLeast(0)
+        val fields = layer.features.flatMap { it.attributes.keys }.distinct()
+        val field = fields.firstOrNull { it.equals("class_name", true) || it.equals("class", true) } ?: fields.firstOrNull() ?: "class_name"
+        val values = layer.features.map { it.attributes[field].orEmpty() }.filter { it.isNotBlank() }.distinct().sorted()
+        val summary = values.joinToString("\n") { cls -> "$cls  •  ${layer.features.count { it.attributes[field] == cls }} polygon(s)" }
+        val actions = arrayOf("Rename class", "Merge two classes", "Delete class", "Split class", "Draw another polygon", "Export training Shapefile", "Export signature JSON")
+        AlertDialog.Builder(this).setTitle("Training Samples • ${layer.name}")
+            .setMessage("Class field: $field\n\n" + (summary.ifBlank { "No class values found. Use class_name for new samples." }))
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> chooseTrainingClass(layer, field, values) { old -> promptText("Rename class", old) { new -> layer.features.filter { it.attributes[field] == old }.forEach { it.attributes[field] = new }; refresh(); openTrainingSampleManager(layer) } }
+                    1 -> mergeTrainingClasses(layer, field, values)
+                    2 -> chooseTrainingClass(layer, field, values) { cls -> AlertDialog.Builder(this).setMessage("Delete all polygons in class '$cls'?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> layer.features.removeAll { it.attributes[field] == cls }; refresh(); openTrainingSampleManager(layer) }.show() }
+                    3 -> splitTrainingClass(layer, field, values)
+                    4 -> { createTrainingSampleLayer(); }
+                    5 -> exportVector("Shapefile")
+                    6 -> {
+                        val classes = layer.features.groupBy { it.attributes[field].orEmpty() }.filterKeys { it.isNotBlank() }
+                        pendingSignatureText = JSONObject().put("format", "aGIS-training-sample-signatures")
+                            .put("class_field", field).put("classes", JSONObject().apply {
+                                classes.forEach { (name, features) -> put(name, JSONObject().put("polygon_count", features.size).put("note", "Polygon training geometry; spectral statistics are calculated during classification.")) }
+                            }).toString(2)
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"; putExtra(Intent.EXTRA_TITLE, "training_signatures.json")
+                        }, signatureSaveCode)
+                    }
+                }
+            }.setNegativeButton("Load existing samples") { _, _ -> openData() }
+            .setNeutralButton("Close", null).show()
+    }
+
+    private fun chooseTrainingClass(layer: GisLayer, field: String, values: List<String>, action: (String) -> Unit) {
+        if (values.isEmpty()) { message("No training classes found in '$field'."); return }
+        AlertDialog.Builder(this).setTitle("Select class").setItems(values.toTypedArray()) { _, which -> action(values[which]) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun promptText(title: String, initial: String, action: (String) -> Unit) {
+        val input = EditText(this).apply { setText(initial); setSelection(text.length) }
+        AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) action(value) }.show()
+    }
+
+    private fun mergeTrainingClasses(layer: GisLayer, field: String, values: List<String>) {
+        if (values.size < 2) { message("At least two classes are needed to merge."); return }
+        val selected = BooleanArray(values.size)
+        AlertDialog.Builder(this).setTitle("Select classes to merge").setMultiChoiceItems(values.toTypedArray(), selected) { _, which, checked -> selected[which] = checked }
+            .setNegativeButton("Cancel", null).setPositiveButton("Next") { _, _ ->
+                val chosen = values.indices.filter { selected[it] }.map { values[it] }
+                if (chosen.size < 2) { message("Select at least two classes."); return@setPositiveButton }
+                promptText("New merged class name", chosen.joinToString("_")) { merged ->
+                    layer.features.filter { it.attributes[field] in chosen }.forEach { it.attributes[field] = merged }
+                    refresh(); openTrainingSampleManager(layer)
+                }
+            }.show()
+    }
+
+    private fun splitTrainingClass(layer: GisLayer, field: String, values: List<String>) {
+        chooseTrainingClass(layer, field, values) { source ->
+            val candidates = layer.features.filter { it.attributes[field] == source }
+            val checked = BooleanArray(candidates.size)
+            AlertDialog.Builder(this).setTitle("Select polygons to split from '$source'")
+                .setMultiChoiceItems(Array(candidates.size) { "Polygon ${it + 1}" }, checked) { _, which, value -> checked[which] = value }
+                .setNegativeButton("Cancel", null).setPositiveButton("Next") { _, _ ->
+                    val ids = candidates.indices.filter { checked[it] }
+                    if (ids.isEmpty() || ids.size == candidates.size) { message("Select some, but not all, polygons to create a separate class."); return@setPositiveButton }
+                    promptText("New class name", source + "_2") { target -> ids.forEach { candidates[it].attributes[field] = target }; refresh(); openTrainingSampleManager(layer) }
+                }.show()
+        }
+    }
+
     private fun rasterToolbox() = menu("Raster Processing Toolbox", listOf(
         "Raster Calculator (band A expression)", "Reproject raster", "Resample raster",
-        "Band statistics", "Clip raster by vector layer (extent / polygon mask)", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)", "Raster Reclassify (histogram / manual breaks)"
+        "Band statistics", "Clip raster by vector layer (extent / polygon mask)", "Convert raster format (GeoTIFF / PNG / JPEG / VRT)",
+        "Raster Reclassify (histogram / manual breaks)", "NDI Calculation", "Composite Raster"
     )) { choice ->
+        if (choice == 7) { ndiCalculationDialog(); return@menu }
+        if (choice == 8) { compositeRasterStackDialog(); return@menu }
         if (rasters.isEmpty()) { message("Load a raster dataset first"); return@menu }
         menu("Choose input raster", rasters.map { it.name }) { index ->
             val raster = rasters[index]
