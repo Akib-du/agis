@@ -3757,13 +3757,6 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
                 val selected = checks.filterValues { it.isChecked }.keys.toList()
                 if (selected.isEmpty()) { message("Select at least one index."); return@setPositiveButton }
-                val required = when {
-                    selected.any { it in listOf("BSI") } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
-                    selected.any { it in listOf("NBR", "UI") } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
-                    selected.any { it == "NDRE" } -> setOf("Blue", "Green", "Red", "RedEdge", "NIR", "SWIR1", "SWIR2")
-                    selected.any { it in listOf("NDVI", "SAVI", "EVI", "GNDVI", "NDBI", "NDMI", "NDWI", "MNDWI", "NDSI", "NDTI") } -> setOf("Blue", "Green", "Red", "NIR", "SWIR1", "SWIR2")
-                    else -> emptySet()
-                }
                 val inputs = JSONObject()
                 for (band in bandNames) {
                     val idx = selectors[band]!!.selectedItemPosition
@@ -3796,17 +3789,25 @@ class MainActivity : Activity() {
     private fun compositeRasterStackDialog() {
         val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
         if (available.size < 2) { message("Load at least two raster inputs before creating a composite stack."); return }
-        val selected = BooleanArray(available.size) { it == available.first() || it == available.getOrNull(1) }
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(6)) }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
         val output = EditText(this).apply { setText("Composite_Stack"); hint = "Output raster name"; setTextColor(uiText) }
-        panel.addView(TextView(this).apply { text = "Select raster layers/bands to stack. Each selected layer contributes its first band; inputs are aligned to the first selected raster."; textSize = 11f; setTextColor(uiMuted) })
+        panel.addView(TextView(this).apply { text = "INPUT RASTERS / BANDS"; textSize = 11f; setTypeface(null, 1); setTextColor(0xff83b9df.toInt()) })
+        val checks = available.mapIndexed { i, raster ->
+            CheckBox(this).apply {
+                text = "${raster.name} • Band 1"
+                textSize = 12f; setTextColor(uiText); isChecked = i < 2
+            }.also { panel.addView(it) }
+        }
+        panel.addView(TextView(this).apply {
+            text = "Each selected layer contributes Band 1. Inputs are reprojected/resampled to the first selected raster grid. Use the same scene and resolution where possible."
+            textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(8), 0, dp(5))
+        })
+        panel.addView(TextView(this).apply { text = "OUTPUT NAME"; textSize = 10f; setTextColor(uiMuted) })
         panel.addView(output)
-        val list = available.mapIndexed { i, raster -> "${raster.name}  •  Band 1" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Composite Raster")
-            .setMultiChoiceItems(list, selected) { _, which, checked -> selected[which] = checked }
-            .setView(panel)
+        AlertDialog.Builder(this).setTitle("Composite Raster • Band Stack")
+            .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Cancel", null).setPositiveButton("Run") { _, _ ->
-                val chosen = available.indices.filter { selected[it] }
+                val chosen = checks.indices.filter { checks[it].isChecked }
                 if (chosen.size < 2) { message("Select at least two input rasters."); return@setPositiveButton }
                 val inputs = org.json.JSONArray()
                 chosen.forEach { i -> inputs.put(JSONObject().put("path", available[i].sourcePath).put("band", 1).put("name", available[i].name)) }
@@ -3876,7 +3877,8 @@ class MainActivity : Activity() {
         if (layers.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Training Sample Manager")
                 .setMessage("Load an existing polygon training-sample Shapefile/GeoPackage using Add Data or create a new polygon sample layer.")
-                .setPositiveButton("Load existing samples") { _, _ -> openData() }
+                .setPositiveButton("Load from file") { _, _ -> openData() }
+                .setNeutralButton("Browse Shapefile folder") { _, _ -> openGdbFolder() }
                 .setNeutralButton("Create sample layer") { _, _ -> createTrainingSampleLayer() }
                 .setNegativeButton("Close", null).show()
             return
@@ -3921,19 +3923,35 @@ class MainActivity : Activity() {
                     3 -> splitTrainingClass(layer, field, values)
                     4 -> { createTrainingSampleLayer(); }
                     5 -> exportVector("Shapefile")
-                    6 -> {
-                        val classes = layer.features.groupBy { it.attributes[field].orEmpty() }.filterKeys { it.isNotBlank() }
-                        pendingSignatureText = JSONObject().put("format", "aGIS-training-sample-signatures")
-                            .put("class_field", field).put("classes", JSONObject().apply {
-                                classes.forEach { (name, features) -> put(name, JSONObject().put("polygon_count", features.size).put("note", "Polygon training geometry; spectral statistics are calculated during classification.")) }
-                            }).toString(2)
-                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"; putExtra(Intent.EXTRA_TITLE, "training_signatures.json")
-                        }, signatureSaveCode)
-                    }
+                    6 -> exportTrainingSignatures(layer, field)
                 }
             }.setNegativeButton("Load existing samples") { _, _ -> openData() }
             .setNeutralButton("Close", null).show()
+    }
+
+    private fun exportTrainingSignatures(layer: GisLayer, field: String) {
+        val available = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        if (available.isEmpty()) { message("Load the imagery raster used for training before exporting spectral signatures."); return }
+        AlertDialog.Builder(this).setTitle("Source imagery for signatures")
+            .setItems(available.map { it.name }.toTypedArray()) { _, which ->
+                val raster = available[which]
+                val outputName = "training_signatures.json"
+                status.text = "Calculating spectral signatures…"; showToolProgress("Calculating training signatures")
+                val geoJson = GeoJson.encode(layer)
+                Thread {
+                    val result = runCatching { PythonEngine.trainingSignatureJson(this, raster.sourcePath, geoJson, field) }
+                    runOnUiThread {
+                        hideToolProgress()
+                        result.onSuccess { content ->
+                            pendingSignatureText = content
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
+                                putExtra(Intent.EXTRA_TITLE, outputName)
+                            }, signatureSaveCode)
+                        }.onFailure { message("Could not calculate spectral signatures:\n${it.message}") }
+                    }
+                }.start()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun chooseTrainingClass(layer: GisLayer, field: String, values: List<String>, action: (String) -> Unit) {
