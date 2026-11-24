@@ -3310,7 +3310,10 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
         panel.addView(reverse)
-        reverse.setOnCheckedChangeListener { _, _ -> updateClassBreakPreview() }
+        reverse.setOnCheckedChangeListener { _, _ ->
+            updateRasterRampPreview(ramp.selectedItemPosition)
+            updateClassBreakPreview()
+        }
         val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
             .setView(ScrollView(this).apply{addView(panel)}).setNegativeButton("Cancel",null)
             .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
