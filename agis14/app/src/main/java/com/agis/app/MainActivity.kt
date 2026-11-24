@@ -2724,7 +2724,7 @@ class MainActivity : Activity() {
         val envelope=layer.features.mapNotNull { it.geometry.envelopeInternal.takeIf { env -> !env.isNull && env.minX.isFinite() && env.maxX.isFinite() && env.minY.isFinite() && env.maxY.isFinite() } }
             .reduceOrNull { a,b -> a.expandToInclude(b); a } ?: return
         val span=maxOf(envelope.width,envelope.height)
-        if(span<1e-8) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(envelope.centerY,envelope.centerX),15.0))
+        if(span<1e-8) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng((envelope.minY + envelope.maxY) / 2.0,(envelope.minX + envelope.maxX) / 2.0),15.0))
         else {
             val bounds=LatLngBounds.from(envelope.maxY,envelope.maxX,envelope.minY,envelope.minX)
             map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds,70))
