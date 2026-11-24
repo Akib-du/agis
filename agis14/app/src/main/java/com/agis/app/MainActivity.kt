@@ -857,8 +857,8 @@ class MainActivity : Activity() {
             message("No source Shapefile or File Geodatabase is linked to the current layers. Use Export to create a dataset for new or unsupported layers.")
             return
         }
-        val unsupported = layers.count { it.sourceFormat.isNotBlank() && it.sourceFormat !in listOf("Shapefile", "FileGDB") }
-        val newLayers = layers.count { it.sourceFormat.isBlank() }
+        val unsupported = layers.count { it.sourcePath.isNotBlank() && it.sourceFormat !in listOf("Shapefile", "FileGDB") }
+        val newLayers = layers.count { it.sourcePath.isBlank() }
         val note = "This will overwrite the original source dataset(s), not just the aGIS project." +
             (if (newLayers + unsupported > 0) "\n\n$newLayers new/project-only and $unsupported unsupported layer(s) will not be written." else "") +
             "\n\nContinue?"
@@ -933,7 +933,11 @@ class MainActivity : Activity() {
 
     private fun findDocumentPath(root: DocumentFile, relativePath: String): DocumentFile? {
         var current: DocumentFile = root
-        relativePath.split('/').filter { it.isNotBlank() }.forEach { part -> current = current.findFile(part) ?: return null }
+        relativePath.split('/').filter { it.isNotBlank() }.forEach { part ->
+            current = current.findFile(part) ?: current.listFiles().firstOrNull {
+                (it.name ?: "").replace(Regex("[^A-Za-z0-9._-]"), "_") == part
+            } ?: return null
+        }
         return current
     }
 
@@ -959,7 +963,7 @@ class MainActivity : Activity() {
         sketch.clear()
         mode = null
         renderSketchOverlay()
-        status.text = "Sketch cancelled • editing mode off"
+        status.text = if (editSessionActive) "Sketch cancelled • edit session remains active" else "Sketch cancelled"
     }
 
 
@@ -1917,7 +1921,7 @@ class MainActivity : Activity() {
                     val json = GdalEngine.readVector(entry.first, entry.second)
                     val layer = GeoJson.parse(json, File(entry.first).nameWithoutExtension + "_" + entry.second)
                     layer.crs = "EPSG:4326"
-                    layer.sourceFormat = "FileGDB"
+                    layer.sourceFormat = if (File(entry.first).extension.equals("shp", true)) "ShapefileFolder" else "FileGDB"
                     layer.sourcePath = entry.first
                     layer.sourceLayerName = entry.second
                     layer.sourceTreeUri = treeUri.toString()
@@ -2615,7 +2619,7 @@ class MainActivity : Activity() {
         if (best == null) { status.text = "No vector feature found near the tapped location"; return }
         selectedLayer = best!!.first; selectedFeature = best!!.second; active = selectedLayer
         status.text = "Selected ${layers[selectedLayer].name} • feature ${selectedFeature + 1}"
-        mode = null
+        mode = if (editSessionActive) "Select" else null
         render()
     }
 
@@ -2720,7 +2724,7 @@ class MainActivity : Activity() {
         val envelope=layer.features.mapNotNull { it.geometry.envelopeInternal.takeIf { env -> !env.isNull && env.minX.isFinite() && env.maxX.isFinite() && env.minY.isFinite() && env.maxY.isFinite() } }
             .reduceOrNull { a,b -> a.expandToInclude(b); a } ?: return
         val span=maxOf(envelope.width,envelope.height)
-        if(span<1e-8) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(envelope.centreY,envelope.centreX),15.0))
+        if(span<1e-8) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(envelope.centerY,envelope.centerX),15.0))
         else {
             val bounds=LatLngBounds.from(envelope.maxY,envelope.maxX,envelope.minY,envelope.minX)
             map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds,70))
