@@ -94,7 +94,7 @@ object RasterTileServer {
                     path.startsWith("/tilejson/") -> {
                         val key = path.removePrefix("/tilejson/").removeSuffix(".json")
                         val raster = rasters[key] ?: return respond(output, 404, "Not Found", "text/plain", ByteArray(0))
-                        val tileUrl = "http://127.0.0.1:$PORT/tiles/$key/{z}/{x}/{y}.png"
+                        val tileUrl = "http://127.0.0.1:$port/tiles/$key/{z}/{x}/{y}.png"
                         val json = """{"tilejson":"2.2.0","name":"aGIS local raster","scheme":"xyz","tiles":["$tileUrl"],"minzoom":0,"maxzoom":22,"tileSize":256,"bounds":[${raster.minLon},${raster.minLat},${raster.maxLon},${raster.maxLat}]}"""
                         respond(output, 200, "OK", "application/json", json.toByteArray(Charsets.UTF_8))
                     }
