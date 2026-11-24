@@ -58,6 +58,77 @@ object VectorAnalysis {
         return GisLayer(name="${l.name}_$target",geometryType=l.geometryType,crs=target,
             features=l.features.map{GisFeature(geometry=transform(it.geometry,forward),attributes=LinkedHashMap(it.attributes))}.toMutableList())
     }
+    fun union(a:GisLayer,b:GisLayer):GisLayer {
+        require(a.crs==b.crs) { "Input layers must use the same CRS" }
+        require(a.features.isNotEmpty() && b.features.isNotEmpty())
+        val out=mutableListOf<GisFeature>()
+        for(left in a.features) for(right in b.features) {
+            val g=left.geometry.intersection(right.geometry)
+            if(!g.isEmpty) {
+                val attrs=LinkedHashMap<String,String>()
+                left.attributes.forEach{(k,v)->attrs[if(k in right.attributes) "input_$k" else k]=v}
+                right.attributes.forEach{(k,v)->attrs[if(k in left.attributes) "overlay_$k" else k]=v}
+                out.add(GisFeature(geometry=g,attributes=attrs))
+            }
+        }
+        val all=UnaryUnionOp.union(a.features.map{it.geometry}+b.features.map{it.geometry})
+        val covered=if(out.isEmpty()) all.factory.createGeometryCollection() else UnaryUnionOp.union(out.map{it.geometry})
+        val remainder=all.difference(covered)
+        if(!remainder.isEmpty) out.add(GisFeature(geometry=remainder,attributes=linkedMapOf()))
+        return GisLayer(name="${a.name}_Union",geometryType=out.firstOrNull()?.geometry?.geometryType ?: "Geometry",crs=a.crs,features=out)
+    }
+    fun erase(input:GisLayer,eraseLayer:GisLayer):GisLayer {
+        require(input.crs==eraseLayer.crs) { "Input layers must use the same CRS" }
+        require(eraseLayer.features.isNotEmpty())
+        val mask=UnaryUnionOp.union(eraseLayer.features.map{it.geometry})
+        val out=input.features.mapNotNull { f ->
+            val g=f.geometry.difference(mask)
+            if(g.isEmpty) null else GisFeature(geometry=g,attributes=LinkedHashMap(f.attributes))
+        }.toMutableList()
+        return GisLayer(name="${input.name}_Erase",geometryType=out.firstOrNull()?.geometry?.geometryType ?: input.geometryType,crs=input.crs,features=out)
+    }
+    fun identity(input:GisLayer,overlay:GisLayer):GisLayer {
+        require(input.crs==overlay.crs) { "Input layers must use the same CRS" }
+        val out=mutableListOf<GisFeature>()
+        for(left in input.features) {
+            var covered:Geometry?=null
+            for(right in overlay.features) {
+                val g=left.geometry.intersection(right.geometry)
+                if(!g.isEmpty) {
+                    val attrs=LinkedHashMap(left.attributes)
+                    right.attributes.forEach{(k,v)->attrs[if(k in attrs) "overlay_$k" else k]=v}
+                    out.add(GisFeature(geometry=g,attributes=attrs))
+                    covered=if(covered==null) g else covered.union(g)
+                }
+            }
+            val rest=if(covered==null) left.geometry else left.geometry.difference(covered)
+            if(!rest.isEmpty) out.add(GisFeature(geometry=rest,attributes=LinkedHashMap(left.attributes)))
+        }
+        return GisLayer(name="${input.name}_Identity",geometryType=out.firstOrNull()?.geometry?.geometryType ?: input.geometryType,crs=input.crs,features=out)
+    }
+    fun spatialJoin(target:GisLayer,join:GisLayer):GisLayer {
+        require(target.crs==join.crs) { "Input layers must use the same CRS" }
+        val out=target.features.map { feature ->
+            val match=join.features.firstOrNull { it.geometry.intersects(feature.geometry) }
+            val attrs=LinkedHashMap(feature.attributes)
+            match?.attributes?.forEach{(k,v)->attrs[if(k in attrs) "join_$k" else k]=v}
+            attrs["JOIN_COUNT"]=if(match==null) "0" else "1"
+            GisFeature(geometry=feature.geometry.copy(),attributes=attrs)
+        }.toMutableList()
+        return GisLayer(name="${target.name}_SpatialJoin",geometryType=target.geometryType,crs=target.crs,features=out)
+    }
+    fun near(input:GisLayer,nearLayer:GisLayer):GisLayer {
+        require(input.crs==nearLayer.crs) { "Input layers must use the same CRS" }
+        require(nearLayer.features.isNotEmpty())
+        val out=input.features.map { feature ->
+            val nearest=nearLayer.features.minByOrNull { it.geometry.distance(feature.geometry) }!!
+            val attrs=LinkedHashMap(feature.attributes)
+            attrs["NEAR_DIST"]=feature.geometry.distance(nearest.geometry).toString()
+            attrs["NEAR_ID"]=nearest.id
+            GisFeature(geometry=feature.geometry.copy(),attributes=attrs)
+        }.toMutableList()
+        return GisLayer(name="${input.name}_Near",geometryType=input.geometryType,crs=input.crs,features=out)
+    }
     private fun transform(input:Geometry,forward:Boolean):Geometry {
         val g=input.copy()
         g.apply(CoordinateFilter{c->
