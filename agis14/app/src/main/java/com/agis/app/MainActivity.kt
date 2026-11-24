@@ -3760,8 +3760,26 @@ class MainActivity : Activity() {
         bandNames.forEach { band ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = band; textSize = 11f; setTextColor(uiText) }, LinearLayout.LayoutParams(dp(68), -2))
+            val spinnerItems = listOf("— Not assigned —") + available.map { it.name }
+            val spinnerAdapter = object : ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, spinnerItems
+            ) {
+                private fun styleItem(view: View): View {
+                    (view as? TextView)?.apply {
+                        setTextColor(0xff17232e.toInt())
+                        textSize = 12f
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                    }
+                    return view
+                }
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styleItem(super.getView(position, convertView, parent))
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styleItem(super.getDropDownView(position, convertView, parent))
+            }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             val spinner = Spinner(this).apply {
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("— Not assigned —") + available.map { it.name })
+                adapter = spinnerAdapter
+                background = rounded(0xfff4f6f8.toInt(), dp(5))
             }
             selectors[band] = spinner
             row.addView(spinner, LinearLayout.LayoutParams(0, dp(42), 1f))
