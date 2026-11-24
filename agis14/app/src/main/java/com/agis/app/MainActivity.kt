@@ -3640,7 +3640,7 @@ class MainActivity : Activity() {
                 updateRasterRampPreview(position)
                 updateClassBreakPreview()
                 if (position == 6 || position != raster.colorRamp) {
-                    if (renderer.selectedItemPosition == 0) renderer.setSelection(1)
+                    if (hasRgbBands && renderer.selectedItemPosition == 0) renderer.setSelection(1)
                 }
             }
         }
@@ -3649,7 +3649,7 @@ class MainActivity : Activity() {
                 customRasterRampColors = edited
                 ramp.setSelection(6)
                 updateRasterRampPreview(6)
-                renderer.setSelection(1)
+                renderer.setSelection(if (hasRgbBands) 1 else 0)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
         panel.addView(reverse)
