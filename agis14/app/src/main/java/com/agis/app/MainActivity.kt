@@ -2877,6 +2877,7 @@ class MainActivity : Activity() {
 
     private fun vectorColorExpression(layer: GisLayer, fallback: String): Expression {
         val sym = layer.symbology
+        if (fallback.equals("#00000000", true)) return Expression.color(Color.TRANSPARENT)
         if (sym.renderer == 0 || sym.attributeField.isBlank()) return Expression.color(Color.parseColor(fallback))
         val field = sym.attributeField
         val values = layer.features.mapNotNull { it.attributes[field]?.takeIf { v -> v.isNotBlank() } }.distinct()
