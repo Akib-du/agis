@@ -21,6 +21,27 @@ object GdalEngine {
     external fun nativeReadVector(path: String, layerName: String): String
     external fun nativeRenderRaster(path: String, outputPngPath: String, band: Int, renderer: Int, ramp: Int, reverse: Boolean, customColors: String, classCount: Int, maxDimension: Int): String
 
+
+    external fun nativeRenderRasterTile(
+        path: String, outputPngPath: String, z: Int, x: Int, y: Int,
+        band: Int, renderer: Int, ramp: Int, reverse: Boolean,
+        customColors: String, classCount: Int
+    ): String
+
+    fun renderRasterTile(
+        path: String, outputPngPath: String, z: Int, x: Int, y: Int,
+        band: Int, renderer: Int, ramp: Int, reverse: Boolean,
+        customColors: String, classCount: Int
+    ): String {
+        check(available) { status() }
+        val result = nativeRenderRasterTile(
+            path, outputPngPath, z, x, y, band, renderer, ramp, reverse,
+            customColors, classCount
+        )
+        check(result == "OK") { result }
+        return result
+    }
+
     /** Copy GDAL/PROJ resource databases from APK assets into writable app storage. */
     fun initialize(context: Context) {
         if (!available) return
