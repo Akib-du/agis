@@ -566,9 +566,12 @@ def overwrite_vector_layer(source_path, layer_name, geojson_text):
     target_srs = layer.GetSpatialRef()
     source_srs = osr.SpatialReference()
     source_srs.ImportFromEPSG(4326)
+    source_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     transform = None
-    if target_srs is not None and not bool(target_srs.IsSame(source_srs)):
-        transform = osr.CoordinateTransformation(source_srs, target_srs)
+    if target_srs is not None:
+        target_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        if not bool(target_srs.IsSame(source_srs)):
+            transform = osr.CoordinateTransformation(source_srs, target_srs)
 
     layer.ResetReading()
     old_fids = []
@@ -593,6 +596,12 @@ def overwrite_vector_layer(source_path, layer_name, geojson_text):
             dataset = None
             raise RuntimeError("Could not transform an edited geometry to the source CRS.")
         output_feature = ogr.Feature(definition)
+        feature_id = item.get("id")
+        try:
+            if feature_id is not None:
+                output_feature.SetFID(int(feature_id))
+        except (TypeError, ValueError, OverflowError):
+            pass
         output_feature.SetGeometry(geometry)
         properties = item.get("properties") or {}
         for key, value in properties.items():
