@@ -30,17 +30,35 @@ class LayoutActivity : Activity() {
         header.addView(toolButton("Export PNG") { export() })
         root.addView(header)
 
-        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val scroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        listOf("Map Frame", "Legend", "North Arrow", "Scale Bar", "Text", "Symbol", "Table").forEach { type ->
-            tools.addView(toolButton("+ " + type) { addItem(type) })
+        val ribbon = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 2, 4, 2); setBackgroundColor(0xff243647.toInt()) }
+        fun ribbonGroup(title: String, entries: List<Pair<String, () -> Unit>>) {
+            val group = LinearLayout(this@LayoutActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 0, 4, 0) }
+            group.addView(TextView(this@LayoutActivity).apply { text = title; textSize = 10f; setTextColor(0xffa9c4d8.toInt()); setPadding(7, 2, 7, 0) })
+            val row = LinearLayout(this@LayoutActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            entries.forEach { (label, action) -> row.addView(toolButton(label, action)) }
+            group.addView(row); ribbon.addView(group)
         }
-        tools.addView(toolButton("Page Setup") { configurePageSetup() })
-        tools.addView(toolButton("Grid / Coordinates") { configureGrid() })
-        tools.addView(toolButton("Element Properties") { editSelected() })
-        tools.addView(toolButton("Delete") { deleteSelected() })
-        scroller.addView(tools)
-        root.addView(scroller)
+        val ribbonScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        ribbonGroup("INSERT", listOf(
+            "Map Frame" to { addItem("Map Frame") }, "Legend" to { addItem("Legend") },
+            "North Arrow" to { addItem("North Arrow") }, "Scale Bar" to { addItem("Scale Bar") },
+            "Title" to { addItem("Text"); items.lastOrNull()?.text = "Map Title"; page.invalidate() },
+            "Text" to { addItem("Text") }, "Picture" to { addItem("Picture") },
+            "Shape" to { addItem("Symbol") }, "Table Frame" to { addItem("Table") },
+            "Grid" to { configureGrid() }, "Dynamic Text" to { addItem("Text"); items.lastOrNull()?.text = "Dynamic Text"; page.invalidate() }
+        ))
+        ribbonGroup("LAYOUT", listOf(
+            "Explore" to { toast("Drag the page to pan; pinch to zoom") },
+            "Activate Map Frame" to { items.firstOrNull { it.type == "Map Frame" }?.let { page.select(it); editSelected() } },
+            "Page Setup" to { configurePageSetup() }, "Guides / Rulers" to { configurePageSetup() },
+            "Export Layout" to { export() }
+        ))
+        ribbonGroup("GRAPHICS & TEXT", listOf(
+            "Rectangle" to { addItem("Rectangle") }, "Circle" to { addItem("Circle") },
+            "Line" to { addItem("Line") }, "Polygon" to { addItem("Polygon") },
+            "Properties" to { editSelected() }, "Arrange" to { editSelected() }, "Delete" to { deleteSelected() }
+        ))
+        ribbonScroll.addView(ribbon); root.addView(ribbonScroll)
 
         page = LayoutPage(this, items)
         page.onSelectionChanged = { updateSelectionLabel() }
@@ -71,6 +89,7 @@ class LayoutActivity : Activity() {
     private fun addItem(type: String, select: Boolean = true) {
         val item = LayoutItem(type)
         item.id = nextId++
+        if (type == "Map Frame") item.fillColor = "#00000000"
         when (type) {
             "Map Frame" -> { item.x = 65f; item.y = 65f; item.w = 650f; item.h = 460f; item.text = "Map Frame" }
             "Legend" -> { item.x = 735f; item.y = 95f; item.w = 140f; item.h = 190f }
@@ -341,7 +360,9 @@ data class LayoutItem(
     var tickLength: Float = 7f,
     var gridPrecision: Int = 4,
     var gridLabelSize: Float = 10f,
-    var gridType: String = "Graticule"
+    var gridType: String = "Graticule",
+    var scaleDistance: Int = 1,
+    var scaleUnit: String = "km"
 )
 
 class LayoutPage(context: android.content.Context, val items: MutableList<LayoutItem>) : View(context) {
@@ -414,7 +435,7 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 }
                 c.save()
                 c.clipRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2)
-                c.drawRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2, fill)
+                if (Color.alpha(fill.color) > 0) c.drawRect(e.x + 2, e.y + 2, e.x + e.w - 2, e.y + e.h - 2, fill)
                 drawMapContent(c, e)
                 c.restore()
                 if (e.text.isNotBlank()) c.drawText(e.text, e.x + 8, e.y + 22, textPaint)
@@ -447,7 +468,11 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                 val part = e.w / 4
                 for (i in 0..3) c.drawRect(e.x + i * part, y, e.x + (i + 1) * part, y + 13, paint(if (i % 2 == 0) e.color else e.fillColor, Paint.Style.FILL))
                 c.drawRect(e.x, y, e.x + e.w, y + 13, line)
-                c.drawText("0       1       2       3       4 km", e.x, y + 32, textPaint)
+                val units = e.scaleUnit
+                val divisions = 4
+                val step = e.scaleDistance.coerceAtLeast(1)
+                val labels = (0..divisions).joinToString("     ") { (it * step).toString() } + " " + units
+                c.drawText(labels, e.x, y + 32, textPaint)
             }
             "Text" -> {
                 if (e.style == "Boxed") c.drawRect(e.x, e.y, e.x + e.w, e.y + e.h, line)
