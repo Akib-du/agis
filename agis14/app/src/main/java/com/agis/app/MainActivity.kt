@@ -45,6 +45,8 @@ import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.FeatureCollection
 import org.locationtech.jts.geom.Geometry
 import org.locationtech.jts.geom.GeometryFactory
@@ -63,6 +65,7 @@ class MainActivity : Activity() {
     private var map: MapLibreMap? = null
     private val layers = mutableListOf<GisLayer>()
     private val rasters = mutableListOf<GisRasterLayer>()
+    private lateinit var rasterTileServer: RasterTileServer
     // Top-to-bottom Contents order shared by raster and vector layers.
     private val layerOrder = mutableListOf<String>()
     private val vectorStyleIds = mutableMapOf<String, Pair<List<String>, List<String>>>()
@@ -137,6 +140,7 @@ class MainActivity : Activity() {
         pendingExternalRaster = if (intent?.action == Intent.ACTION_SEND) intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) else null
         MapLibre.getInstance(this)
         GdalEngine.initialize(this)
+        rasterTileServer = RasterTileServer(File(cacheDir, "raster_xyz_tiles"))
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(uiBg) }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -329,7 +333,7 @@ class MainActivity : Activity() {
         mapView.getMapAsync { m ->
             map = m
             m.setStyle(Style.Builder().fromJson(basemapStyle("Satellite imagery"))) {
-                m.addOnCameraIdleListener { refreshRasterResolutionForZoom() }
+                // Raster tiles are requested on demand by MapLibre at every camera zoom.
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(23.81, 90.41)).zoom(6.0).build()
                 render()
                 importSharedRasterIfPending()
@@ -1889,12 +1893,12 @@ class MainActivity : Activity() {
 
     private fun importRaster(file: File, displayName: String) {
         if (!GdalEngine.available) { message("Raster display requires the native GDAL engine.\n\n${GdalEngine.status()}"); return }
-        status.text = "Rendering raster preview with GDAL…"
+        status.text = "Preparing on-demand raster tiles with GDAL…"
         showToolProgress("Loading raster layer")
         Thread {
             try {
                 val png = File(cacheDir, "${file.nameWithoutExtension}_${System.currentTimeMillis()}_preview.png")
-                val metadata = JSONObject(GdalEngine.renderRaster(file.absolutePath, png.absolutePath))
+                val metadata = JSONObject(GdalEngine.renderRaster(file.absolutePath, png.absolutePath, maxDimension = 512))
                 // Independently exercise the embedded Rasterio binding on the original source dataset.
                 val rasterioDetails = PythonEngine.rasterioMetadata(this, file.absolutePath)
                 val rasterioReady = !rasterioDetails.startsWith("Rasterio metadata failed:")
@@ -1912,7 +1916,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     rasters.add(overlay); render(); refresh()
                     zoomRaster(overlay)
-                    status.text = "Raster displayed • ${metadata.optInt("width")} × ${metadata.optInt("height")} preview pixels • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
+                    status.text = "Raster tile layer ready • XYZ on-demand • Rasterio ${if (rasterioReady) "OK" else "ERROR"}"
                     hideToolProgress()
                 }
             } catch (e: Exception) {
@@ -2131,16 +2135,25 @@ class MainActivity : Activity() {
             runCatching { style.removeLayer(previous.second) }
             runCatching { style.removeSource(previous.first) }
         }
-        if (!raster.visible) { rasterStyleIds.remove(raster.id); return }
+        if (!raster.visible) { rasterTileServer.unregister(raster.id); rasterStyleIds.remove(raster.id); return }
         val suffix = raster.pngPath.hashCode().toUInt().toString(16)
         val sourceId = "agis_raster_source_${raster.id}_$suffix"
         val layerId = "agis_raster_layer_${raster.id}_$suffix"
-        val bitmap = BitmapFactory.decodeFile(raster.pngPath) ?: return
-        val quad = LatLngQuad(
-            LatLng(raster.topLeftLat, raster.topLeftLon), LatLng(raster.topRightLat, raster.topRightLon),
-            LatLng(raster.bottomRightLat, raster.bottomRightLon), LatLng(raster.bottomLeftLat, raster.bottomLeftLon)
-        )
-        style.addSource(ImageSource(sourceId, quad, bitmap))
+        if (raster.sourcePath.isBlank() || !File(raster.sourcePath).isFile) return
+        val tileUrl = rasterTileServer.register(raster)
+        val north = maxOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
+        val south = minOf(raster.topLeftLat, raster.topRightLat, raster.bottomRightLat, raster.bottomLeftLat)
+        val east = maxOf(raster.topLeftLon, raster.topRightLon, raster.bottomRightLon, raster.bottomLeftLon)
+        val west = minOf(raster.topLeftLon, raster.topRightLon, raster.bottomLeftLon, raster.bottomRightLon)
+        val tileSet = TileSet("2.2.0", tileUrl).apply {
+            setBounds(floatArrayOf(west.toFloat(), south.toFloat(), east.toFloat(), north.toFloat()))
+            setMinZoom(0f)
+            setMaxZoom(22f)
+        }
+        val source = RasterSource(sourceId, tileSet, 256)
+        source.setMaxOverscaleFactorForParentTiles(2)
+        source.setPrefetchZoomDelta(1)
+        style.addSource(source)
         style.addLayer(RasterLayer(layerId, sourceId))
         rasterStyleIds[raster.id] = sourceId to layerId
     }
@@ -3565,7 +3578,18 @@ class MainActivity : Activity() {
         }
         val renderer=spinner("RENDERER",listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)"),raster.renderer)
         val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1)
-        val band=spinner("BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val band=spinner("SINGLE BAND",(1..bandCount.coerceAtLeast(1)).map{"Band $it"},raster.band-1)
+        val rgbBandOptions=(1..bandCount.coerceAtLeast(1)).map{"Band $it"}
+        val redBand=spinner("RED CHANNEL",rgbBandOptions,raster.redBand-1)
+        val greenBand=spinner("GREEN CHANNEL",rgbBandOptions,raster.greenBand-1)
+        val blueBand=spinner("BLUE CHANNEL",rgbBandOptions,raster.blueBand-1)
+        val rgbControls=listOf(redBand,greenBand,blueBand)
+        fun updateRgbControls() { rgbControls.forEach { it.isEnabled = renderer.selectedItemPosition == 0 } }
+        renderer.onItemSelectedListener=object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateRgbControls() }
+        }
+        updateRgbControls()
         val classes=spinner("CLASSES", listOf("3","5","7","9","12"), listOf(3,5,7,9,12).indexOf(raster.classCount).let { if(it < 0) 1 else it })
         val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
         val predefinedRasterRamps = listOf(
@@ -3645,6 +3669,9 @@ class MainActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val newRenderer=renderer.selectedItemPosition; val newBand=band.selectedItemPosition+1
+                val newRedBand=redBand.selectedItemPosition+1
+                val newGreenBand=greenBand.selectedItemPosition+1
+                val newBlueBand=blueBand.selectedItemPosition+1
                 val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
                 val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
                 dialog.dismiss(); status.text="Applying raster symbology…"
@@ -3656,7 +3683,9 @@ class MainActivity : Activity() {
                         check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
                         val oldPreview = raster.pngPath
                         raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
+                        raster.renderer=newRenderer; raster.band=newBand
+                        raster.redBand=newRedBand; raster.greenBand=newGreenBand; raster.blueBand=newBlueBand
+                        raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
                         runOnUiThread {
                             render()
                             refresh()
@@ -5098,5 +5127,5 @@ class MainActivity : Activity() {
     override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
-    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+    override fun onDestroy() { rasterTileServer.stop(); mapView.onDestroy(); super.onDestroy() }
 }

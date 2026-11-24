@@ -3,12 +3,12 @@ name: Build aGIS Android APK
 
 on:
   pull_request:
-    branches: [main, master, feature/opentopo-standalone-apk]
+    branches: [main, master, feature/opentopo-standalone-apk, feature/raster-xyz-tile-rendering]
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
   push:
-    branches: [main, master, feat/arcgis-pro-ribbon-workspace, feature/labels-reorder-on-ribbon, feature/opentopo-standalone-apk]
+    branches: [main, master, feat/arcgis-pro-ribbon-workspace, feature/labels-reorder-on-ribbon, feature/opentopo-standalone-apk, feature/raster-xyz-tile-rendering]
     paths:
       - "agis14/**"
       - ".github/workflows/build-android.yml"
