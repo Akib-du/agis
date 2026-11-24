@@ -1180,3 +1180,43 @@ def supervised_classification(raster_path, training_geojson, class_field, method
     return {"output": output_path, "method": method,
             "classes": {str(i+1): name for i, name in enumerate(class_names)},
             "training_pixels": int(len(X))}
+
+
+def training_signature_json(raster_path, training_geojson, class_field):
+    """Calculate per-class spectral signatures (pixel count, mean and std per band)."""
+    import json
+    import rasterio
+    from rasterio.features import geometry_mask
+    from rasterio.warp import transform_geom
+    geo = json.loads(training_geojson) if isinstance(training_geojson, str) else training_geojson
+    with rasterio.open(raster_path) as src:
+        grouped = {}
+        for feature in geo.get("features", []):
+            props = feature.get("properties") or {}
+            label = str(props.get(class_field, "")).strip()
+            geom = feature.get("geometry")
+            if not label or not geom or geom.get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            projected = transform_geom("EPSG:4326", src.crs, geom, precision=-1) if src.crs.to_string() != "EPSG:4326" else geom
+            mask = geometry_mask([projected], out_shape=(src.height, src.width), transform=src.transform, invert=True)
+            if not np.any(mask):
+                continue
+            pixels = src.read()[:, mask].T.astype("float64")
+            valid = np.all(np.isfinite(pixels), axis=1)
+            if src.nodata is not None:
+                valid &= np.all(pixels != src.nodata, axis=1)
+            pixels = pixels[valid]
+            if len(pixels):
+                grouped.setdefault(label, []).append(pixels)
+        result = {"format": "aGIS-spectral-signatures", "raster": raster_path,
+                  "band_count": src.count, "classes": {}}
+        for label, arrays in grouped.items():
+            data = np.vstack(arrays)
+            result["classes"][label] = {
+                "pixel_count": int(len(data)),
+                "mean": [float(v) for v in data.mean(axis=0)],
+                "standard_deviation": [float(v) for v in data.std(axis=0)]
+            }
+    if not result["classes"]:
+        raise ValueError("No training polygon pixels overlap the selected imagery.")
+    return json.dumps(result, indent=2)
