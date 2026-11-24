@@ -5,6 +5,16 @@ plugins {
 }
 
 val gdalPrefix = System.getenv("GDAL_PREFIX") ?: "../gdal/arm64-android-gis"
+val stableKeystorePath = System.getenv("AGIS_KEYSTORE_FILE")
+val stableKeystorePassword = System.getenv("AGIS_KEYSTORE_PASSWORD")
+val stableKeyAlias = System.getenv("AGIS_KEY_ALIAS")
+val stableKeyPassword = System.getenv("AGIS_KEY_PASSWORD")
+val hasStableSigning = !stableKeystorePath.isNullOrBlank() &&
+    !stableKeystorePassword.isNullOrBlank() &&
+    !stableKeyAlias.isNullOrBlank() &&
+    !stableKeyPassword.isNullOrBlank() &&
+    file(stableKeystorePath).isFile
+val requestedVersionCode = providers.gradleProperty("agisVersionCode").orNull?.toIntOrNull() ?: 3
 // vcpkg relocates the GDAL and PROJ CMake package configs into share/gdal and share/proj.
 val gdalConfigDir = file("$gdalPrefix/share/gdal").absolutePath
 val projConfigDir = file("$gdalPrefix/share/proj").absolutePath
@@ -14,22 +24,30 @@ val sqliteLibrary = file("$gdalPrefix/lib/libsqlite3.a").absolutePath
 android {
     namespace = "com.agis.app"
     compileSdk = 35
-    // Match the NDK used to build the bundled native GDAL runtime.
     ndkVersion = "30.0.16248370"
+
+    signingConfigs {
+        if (hasStableSigning) {
+            create("stable") {
+                storeFile = file(stableKeystorePath!!)
+                storePassword = stableKeystorePassword
+                keyAlias = stableKeyAlias
+                keyPassword = stableKeyPassword
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.agis.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
+        versionCode = requestedVersionCode
         versionName = "1.5.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
         externalNativeBuild {
             cmake {
-                // GDAL's config calls find_dependency(PROJ), and PROJ calls
-                // find_dependency(SQLite3). Supply all three package locations explicitly.
                 arguments += listOf(
                     "-DCMAKE_PREFIX_PATH=$gdalPrefix",
                     "-DGDAL_DIR=$gdalConfigDir",
@@ -37,6 +55,14 @@ android {
                     "-DSQLite3_INCLUDE_DIR=$sqliteIncludeDir",
                     "-DSQLite3_LIBRARY=$sqliteLibrary"
                 )
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            if (hasStableSigning) {
+                signingConfig = signingConfigs.getByName("stable")
             }
         }
     }
