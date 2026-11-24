@@ -2,7 +2,7 @@
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
-<application android:label="aGIS Mobile" android:icon="@drawable/ic_agis_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="true">
+<application android:usesCleartextTraffic="true" android:label="aGIS Mobile" android:icon="@drawable/ic_agis_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="true">
 <activity android:name=".LayoutActivity" android:exported="false"/>
 <activity android:name=".MainActivity" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="true">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
