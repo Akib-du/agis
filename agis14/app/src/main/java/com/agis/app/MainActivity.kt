@@ -2609,8 +2609,17 @@ class MainActivity : Activity() {
             textSize = 12f; setTextColor(0xff526579.toInt()); setPadding(dp(6), dp(8), dp(8), dp(8))
         }
         toolbar.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
-        toolbar.addView(toolButton("+ Field") { addField(); })
-        toolbar.addView(toolButton("Calculate") { calculateGeometryField() })
+        fun tableAction(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(0xffffffff.toInt())
+            background = rounded(0xff356b9a.toInt(), dp(6))
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnClickListener { action() }
+        }
+        toolbar.addView(tableAction("+ Field") { addField() })
+        toolbar.addView(tableAction("Calculate") { calculateGeometryField() })
         panel.addView(toolbar)
         val horizontal = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = true }
         val table = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
