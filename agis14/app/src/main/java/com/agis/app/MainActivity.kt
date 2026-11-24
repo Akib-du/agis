@@ -4022,7 +4022,7 @@ class MainActivity : Activity() {
                     this.text = text; textSize = 11f; setTextColor(0xff263746.toInt())
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(7), dp(7), dp(7), dp(7))
                     if (col == 3) {
-                        text = "      "
+                        this.text = "      "
                         background = rounded(palette[index % palette.size], dp(2))
                         setPadding(dp(4), dp(5), dp(4), dp(5))
                     }
