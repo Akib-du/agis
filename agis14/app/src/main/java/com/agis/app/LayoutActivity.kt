@@ -679,8 +679,7 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     }
                 }
                 else -> {
-val interval = frame.gridInterval.toDouble().coerceIn(0.0001, 100.0)
-            val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
+val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha = 175 }
             val tickPaint = paint(frame.lineColor, Paint.Style.STROKE, 1.4f)
             val labelPaint = paint(frame.color).apply {
                 textSize = frame.gridLabelSize
