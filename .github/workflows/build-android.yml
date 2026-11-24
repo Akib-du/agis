@@ -230,9 +230,30 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Prepare persistent APK signing key
+        if: ${{ secrets.AGIS_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        env:
+          AGIS_KEYSTORE_BASE64: ${{ secrets.AGIS_KEYSTORE_BASE64 }}
+          AGIS_KEYSTORE_PASSWORD: ${{ secrets.AGIS_KEYSTORE_PASSWORD }}
+          AGIS_KEY_ALIAS: ${{ secrets.AGIS_KEY_ALIAS }}
+          AGIS_KEY_PASSWORD: ${{ secrets.AGIS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$AGIS_KEYSTORE_PASSWORD"
+          test -n "$AGIS_KEY_ALIAS"
+          test -n "$AGIS_KEY_PASSWORD"
+          echo "$AGIS_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/agis-update-key.jks"
+          test -s "$RUNNER_TEMP/agis-update-key.jks"
+          echo "AGIS_KEYSTORE_FILE=$RUNNER_TEMP/agis-update-key.jks" >> "$GITHUB_ENV"
+          echo "AGIS_KEYSTORE_PASSWORD=$AGIS_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "AGIS_KEY_ALIAS=$AGIS_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "AGIS_KEY_PASSWORD=$AGIS_KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "Persistent aGIS signing key prepared."
+
       - name: Build debug APK
         working-directory: agis14
-        run: gradle --no-daemon --stacktrace :app:assembleDebug
+        run: gradle --no-daemon --stacktrace -PagisVersionCode=$((3000 + GITHUB_RUN_NUMBER)) :app:assembleDebug
 
       - name: Validate packaged GDAL and Rasterio native dependencies
         shell: bash
