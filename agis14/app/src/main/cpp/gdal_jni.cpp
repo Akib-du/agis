@@ -207,7 +207,7 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     OGRCoordinateTransformation::DestroyCT(transform);
     if (!cornersOk) { GDALClose(ds); return env->NewStringUTF("ERROR: Raster extent could not be transformed to WGS84."); }
 
-    const int maxDim = 2048;
+    const int maxDim = 4096; // Higher-resolution preview reduces pixelation during map zoom.
     double scale = std::min(1.0, std::min(static_cast<double>(maxDim) / srcW, static_cast<double>(maxDim) / srcH));
     const int outW = std::max(1, static_cast<int>(std::round(srcW * scale)));
     const int outH = std::max(1, static_cast<int>(std::round(srcH * scale)));
