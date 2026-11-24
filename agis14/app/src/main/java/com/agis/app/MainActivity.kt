@@ -1033,8 +1033,9 @@ class MainActivity : Activity() {
         if (layers.isEmpty()) { message("Create or load a vector layer first"); return }
         val layer = layers[active]
         if (layer.features.isEmpty()) { message("The active layer has no features to export"); return }
-        status.text = "Preparing $format export…"
-        showToolProgress("Exporting ${layer.name}")
+        val featureCount = layer.features.size
+        status.text = "Preparing $format export • $featureCount features…"
+        showToolProgress("Exporting $featureCount features")
         Thread {
             val result = runCatching {
                 val outDir = File(cacheDir, "vector_export_${System.currentTimeMillis()}").apply { mkdirs() }
