@@ -177,7 +177,8 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
-    const int rendererMode = static_cast<int>(jrenderer), selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
+    int rendererMode = static_cast<int>(jrenderer);
+    const int selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
     const bool reverseRamp = (jreverse == JNI_TRUE);
     const int classCount = std::max(2, std::min(20, static_cast<int>(jclassCount)));
     const int requestedMaxDim = std::max(512, std::min(8192, static_cast<int>(jmaxDimension)));
@@ -187,6 +188,9 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
     if (!ds) return env->NewStringUTF("ERROR: GDAL could not open this raster dataset.");
     const int srcW = ds->GetRasterXSize(), srcH = ds->GetRasterYSize(), bands = ds->GetRasterCount();
     if (srcW < 1 || srcH < 1 || bands < 1) { GDALClose(ds); return env->NewStringUTF("ERROR: Raster has no readable pixels."); }
+    // A one/two-band raster cannot satisfy an RGB renderer. Fall back to a valid
+    // single-band grayscale renderer instead of rejecting the entire dataset.
+    if (rendererMode == 0 && bands < 3) rendererMode = 2;
     double gt[6];
     if (ds->GetGeoTransform(gt) != CE_None) { GDALClose(ds); return env->NewStringUTF("ERROR: Raster has no geotransform and cannot be placed on the map."); }
     OGRSpatialReference wgs84;
