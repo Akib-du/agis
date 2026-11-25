@@ -133,6 +133,8 @@ class MainActivity : Activity() {
     private var pendingSignatureText: String? = null
     private val signatureSaveCode = 29
     private val offlineBasemapCode = 30
+    private val advancedFileCode = 31
+    private var pendingAdvancedFileTool: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1316,6 +1318,11 @@ class MainActivity : Activity() {
                     currentBasemap = "Offline MBTiles"
                     map?.setStyle(Style.Builder().fromJson(style)) { render() }
                     status.text = "Offline basemap loaded • $name"
+                }
+                advancedFileCode -> {
+                    val tool = pendingAdvancedFileTool
+                    pendingAdvancedFileTool = ""
+                    runAdvancedFileTool(uri, tool)
                 }
                 openCode -> {
                     runCatching {
@@ -3928,14 +3935,48 @@ class MainActivity : Activity() {
         Triple("Analysis Tools", "Spatial Join", "Transfer attributes from intersecting features."),
         Triple("Analysis Tools", "Near", "Calculate nearest feature ID and distance."),
         Triple("Analysis Tools", "Merge", "Combine features from two vector layers."),
+        Triple("Spatial Analyst", "Fill", "Fill DEM sinks using Priority-Flood hydrology."),
+        Triple("Spatial Analyst", "Flow Direction", "Calculate D8 flow direction (powers-of-two codes)."),
+        Triple("Spatial Analyst", "Flow Accumulation", "Calculate upstream contributing-cell counts."),
+        Triple("Spatial Analyst", "Watershed", "Delineate the upstream basin for a map-coordinate pour point."),
+        Triple("Spatial Analyst", "Stream Order", "Calculate Strahler stream order from a DEM."),
+        Triple("Spatial Analyst", "Distance Accumulation", "Calculate Euclidean distance from non-zero source cells."),
+        Triple("Spatial Analyst", "Cost Distance", "Calculate 8-neighbour accumulated friction cost."),
+        Triple("Spatial Analyst", "IDW Interpolation", "Interpolate point attributes using inverse-distance weighting."),
+        Triple("Spatial Analyst", "Kriging Interpolation", "Ordinary exponential-covariance kriging on point samples."),
+        Triple("Spatial Analyst", "Nearest Neighbor Interpolation", "Interpolate the nearest point sample."),
+        Triple("Spatial Analyst", "Focal Statistics", "Calculate moving-window raster statistics."),
+        Triple("Spatial Analyst", "Block Statistics", "Aggregate raster cells into non-overlapping blocks."),
+        Triple("Spatial Analyst", "Zonal Statistics", "Summarize raster cells within polygon zones."),
         Triple("Spatial Analyst", "Raster Calculator", "Evaluate raster map algebra expressions."),
         Triple("Spatial Analyst", "Reclassify", "Reclassify raster values using histogram or manual breaks."),
         Triple("Spatial Analyst", "Clip Raster", "Clip raster by vector boundary or extent."),
         Triple("Spatial Analyst", "Resample Raster", "Change raster cell size."),
         Triple("Spatial Analyst", "Band Statistics", "Calculate raster band statistics."),
-        Triple("Data Management", "Project", "Transform vector coordinates to a target CRS."),
-        Triple("Data Management", "Add Field", "Open the attribute table to create a new field."),
-        Triple("Data Management", "Calculate Geometry Attributes", "Calculate feature area and length."),
+        Triple("Spatial Statistics", "Global Moran's I", "Measure global spatial autocorrelation."),
+        Triple("Spatial Statistics", "Getis-Ord Gi*", "Calculate feature-level hot spot z-scores."),
+        Triple("Spatial Statistics", "Local Moran's I", "Calculate local spatial autocorrelation statistics."),
+        Triple("Spatial Statistics", "OLS", "Fit ordinary least-squares regression from numeric fields."),
+        Triple("Spatial Statistics", "GWR", "Fit Gaussian-kernel geographically weighted regression."),
+        Triple("Spatial Statistics", "Forest-based ML", "Train a NumPy CART random forest on numeric feature attributes."),
+        Triple("3D Analyst", "Viewshed", "Calculate visible and non-visible DEM cells from an observer."),
+        Triple("3D Analyst", "Line of Sight", "Test terrain obstruction between two map coordinates."),
+        Triple("3D Analyst", "Create TIN", "Triangulate point samples using GDAL Delaunay triangulation."),
+        Triple("3D Analyst", "LAS/LAZ Processing", "Inspect or convert point-cloud data when a GDAL driver is installed."),
+        Triple("Network Analyst", "Route", "Find a shortest path through a line network."),
+        Triple("Network Analyst", "Closest Facility", "Find the lowest-cost facility along a line network."),
+        Triple("Network Analyst", "Service Area", "Extract network edges reachable within a cost threshold."),
+        Triple("Network Analyst", "OD Cost Matrix", "Calculate all point-to-point network costs."),
+        Triple("Network Analyst", "Location-Allocation", "Allocate demand points to a selected set of facilities."),
+        Triple("Data Management", "Define Projection", "Assign a coordinate reference system without transforming coordinates."),
+        Triple("Data Management", "Repair Geometry", "Repair invalid vector geometries with OGR MakeValid."),
+        Triple("Data Management", "Feature To Point", "Create representative interior points for input features."),
+        Triple("Data Management", "Feature To Polygon", "Polygonize closed linework."),
+        Triple("Conversion", "Raster To Point", "Convert valid raster cells to point features."),
+        Triple("Conversion", "Raster To Polyline", "Create contour polylines from a continuous raster."),
+        Triple("Conversion", "Excel To Table", "Convert an Excel worksheet to UTF-8 CSV."),
+        Triple("Conversion", "CAD Conversion", "Convert a supported CAD dataset to GeoPackage."),
+        Triple("Conversion", "Vector To CAD (DXF)", "Export the selected vector layer to DXF when supported."),
         Triple("Conversion", "Raster to Polygon", "Convert raster regions to polygon features."),
         Triple("Conversion", "Polygon to Raster", "Rasterize vector features to GeoTIFF."),
         Triple("Conversion", "Raster Format Conversion", "Convert raster datasets to GeoTIFF, PNG, JPEG or VRT."),
@@ -3962,32 +4003,29 @@ class MainActivity : Activity() {
             "Identity" -> showVectorProcessingDialog("Identity", needsSecondInput = true, outputDefault = "Identity_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.identity(a,b) }
             "Spatial Join" -> showVectorProcessingDialog("Spatial Join", needsSecondInput = true, outputDefault = "SpatialJoin_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.spatialJoin(a,b) }
             "Near" -> showVectorProcessingDialog("Near", needsSecondInput = true, outputDefault = "Near_Output") { a,b,_,_,_-> require(b!=null); VectorAnalysis.near(a,b) }
-            "Raster Calculator" -> rasterToolbox()
-            "Reclassify" -> rasterToolbox()
-            "Clip Raster" -> rasterToolbox()
-            "Resample Raster" -> rasterToolbox()
-            "Band Statistics" -> rasterToolbox()
+            "Raster Calculator", "Reclassify", "Clip Raster", "Resample Raster", "Band Statistics",
+            "Raster Format Conversion" -> rasterToolbox()
             "NDI Calculation" -> ndiCalculationDialog()
             "Composite Raster" -> compositeRasterStackDialog()
-            "Raster Format Conversion" -> rasterToolbox()
             "Raster to Polygon" -> rasterToPolygonTool()
             "Polygon to Raster" -> vectorToRasterTool()
             "Vector to Shapefile" -> exportVector("Shapefile")
             "Vector to FileGDB" -> exportVector("FileGDB")
             "Vector to GeoJSON" -> saveGeoJson()
             "Vector to KML" -> saveKml()
+            "Excel To Table", "CAD Conversion", "LAS/LAZ Processing" -> startAdvancedFileTool(name)
             "Calculate Geometry" -> {
                 if (layers.isEmpty()) message("Load a vector layer first")
                 else {
                     val layer = layers[active]
                     val areas = layer.features.sumOf { runCatching { it.geometry.area }.getOrDefault(0.0) }
                     val lengths = layer.features.sumOf { runCatching { it.geometry.length }.getOrDefault(0.0) }
-                    message("Layer: ${layer.name}\\nFeatures: ${layer.features.size}\\nGeometry: ${layer.geometryType}\\nCRS: ${layer.crs}\\nTotal planar area: ${areas}\\nTotal length: ${lengths}")
+                    message("Layer: \${layer.name}\\nFeatures: \${layer.features.size}\\nGeometry: \${layer.geometryType}\\nCRS: \${layer.crs}\\nTotal planar area: \${areas}\\nTotal length: \${lengths}")
                 }
             }
+            else -> advancedProcessingDialog(name)
         }
     }
-
 
     private fun dissolveLayer() {
         val fields = layers.getOrNull(active)?.features?.flatMap { it.attributes.keys }?.distinct().orEmpty()
