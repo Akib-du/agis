@@ -4096,6 +4096,7 @@ class MainActivity : Activity() {
             "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=0.01; buffer=0.02"
             "OLS", "GWR" -> "weights=queen; predictors=FIELD_A,FIELD_B; bandwidth=0.1"
             "Forest-based ML" -> "target_field=CLASS; predictors=FIELD_A,FIELD_B"
+            "Create TIN" -> "field=ELEVATION"
             "Define Projection" -> "crs=EPSG:32646"
             "Raster To Polyline" -> "interval=10"
             "Raster To Point" -> "maximum=100000"
@@ -4133,8 +4134,8 @@ class MainActivity : Activity() {
                 field.text.toString().trim().takeIf { it.isNotBlank() }?.let { value ->
                     when (toolName) {
                         "IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation",
-                        "Zonal Statistics", "Global Moran's I", "Getis-Ord Gi*", "Local Moran's I", "OLS", "GWR" ->
-                            opts.put("field", value)
+                        "Zonal Statistics", "Global Moran's I", "Getis-Ord Gi*", "Local Moran's I", "OLS", "GWR",
+                        "Create TIN" -> opts.put("field", value)
                         "Forest-based ML" -> opts.put("target_field", value)
                     }
                 }
