@@ -1296,33 +1296,61 @@ def vector_to_cad(input_geojson, output_path):
     return {"kind":"file","path":output_path,"format":"DXF"}
 
 
-def weighted_overlay(first_path, second_path, output_path, options=None):
-    """Weighted sum of two aligned rasters; weights are normalized to 1."""
+def weighted_overlay(raster_paths, output_path, options=None):
+    """ArcGIS-style weighted overlay over multiple ranked raster inputs."""
     import rasterio
     options = options or {}
-    weights = [float(options.get("weight1", 50)), float(options.get("weight2", 50))]
-    if any(w < 0 for w in weights) or sum(weights) <= 0:
-        raise ValueError("Overlay weights must be non-negative and at least one must be positive.")
-    weights = [w / sum(weights) for w in weights]
-    with rasterio.open(first_path) as a, rasterio.open(second_path) as b:
-        if a.crs != b.crs or a.transform != b.transform or a.width != b.width or a.height != b.height:
-            raise ValueError("Weighted Overlay inputs must have identical CRS, extent, dimensions and cell alignment. Reproject/resample them first.")
-        av = a.read(1).astype("float64")
-        bv = b.read(1).astype("float64")
-        valid = np.isfinite(av) & np.isfinite(bv)
-        if a.nodata is not None:
-            valid &= av != a.nodata
-        if b.nodata is not None:
-            valid &= bv != b.nodata
-        out = np.full(av.shape, np.nan, dtype="float32")
-        out[valid] = (av[valid] * weights[0] + bv[valid] * weights[1]).astype("float32")
-        profile = a.profile.copy()
-        profile.update(driver="GTiff", count=1, dtype="float32", nodata=np.nan,
-                       compress="deflate")
-        with rasterio.open(output_path, "w", **profile) as dst:
-            dst.write(out, 1)
-    return {"kind": "raster", "path": output_path, "weights": weights,
-            "message": "Weighted sum completed; input rasters were not reclassified."}
+    if isinstance(raster_paths, str):
+        try: raster_paths = json.loads(raster_paths)
+        except Exception: raster_paths = [raster_paths]
+    raster_paths = [str(p) for p in raster_paths if str(p).strip()]
+    if len(raster_paths) < 2: raise ValueError("Select at least two input rasters for Weighted Overlay.")
+    weights = [float(x) for x in str(options.get("weights", "")).split(",") if x.strip()]
+    if len(weights) != len(raster_paths): weights = [100.0 / len(raster_paths)] * len(raster_paths)
+    if any(not np.isfinite(w) or w < 0 for w in weights) or sum(weights) <= 0:
+        raise ValueError("Provide one non-negative weight per raster; total must be greater than zero.")
+    weights = np.asarray(weights, dtype="float64"); weights /= weights.sum()
+    class_from, class_to, class_by = float(options.get("from", 1)), float(options.get("to", 5)), float(options.get("by", 1))
+    output_classes = int(options.get("output_classes", 5))
+    if not np.isfinite(class_from + class_to + class_by) or class_by <= 0 or class_to < class_from:
+        raise ValueError("Class range must satisfy From <= To and By > 0.")
+    if output_classes < 2 or output_classes > 255: raise ValueError("Output classes must be between 2 and 255.")
+    expected = np.arange(class_from, class_to + class_by * 0.5, class_by)
+    if expected.size < 2 or expected.size > 255: raise ValueError("From/To/By must produce 2–255 input classes.")
+    groups = str(options.get("ranks", "")).split("|")
+    if len(groups) != len(raster_paths): groups = [""] * len(raster_paths)
+    rank_tables = []
+    for group in groups:
+        vals = [float(x.strip()) for x in group.split(",") if x.strip()]
+        if not vals: vals = list(range(1, len(expected) + 1))
+        if len(vals) != len(expected) or any(not np.isfinite(v) for v in vals):
+            raise ValueError("Enter one rank per input class for every raster, separated by | between rasters.")
+        rank_tables.append(np.asarray(vals, dtype="float64"))
+    arrays=[]; base_profile=None; base_grid=None
+    for path in raster_paths:
+        with rasterio.open(path) as src:
+            grid=(src.crs,src.transform,src.width,src.height)
+            if base_grid is None: base_grid,base_profile=grid,src.profile.copy()
+            elif grid != base_grid: raise ValueError("All inputs must have identical CRS, extent, dimensions and cell alignment.")
+            arr=src.read(1).astype("float64"); valid=np.isfinite(arr)
+            if src.nodata is not None: valid &= arr != src.nodata
+            arrays.append((arr,valid))
+    common=np.logical_and.reduce([v for _,v in arrays])
+    if not np.any(common): raise ValueError("Input rasters have no common valid cells.")
+    score=np.zeros(common.shape,dtype="float64")
+    for (arr,_),ranks,weight in zip(arrays,rank_tables,weights):
+        idx=np.rint((arr-class_from)/class_by).astype("int64")
+        in_range=(idx>=0)&(idx<len(ranks))&(np.abs(arr-(class_from+idx*class_by))<=abs(class_by)*1e-6)
+        if np.any(common & ~in_range): raise ValueError("Raster values do not match From/To/By; reclassify inputs first.")
+        score[common]+=ranks[idx[common]]*weight
+    lo,hi=float(score[common].min()),float(score[common].max())
+    result=np.full(common.shape,np.nan,dtype="float32")
+    if hi<=lo: result[common]=1
+    else: result[common]=(np.minimum(output_classes-1,np.floor((score[common]-lo)/(hi-lo)*output_classes))+1).astype("float32")
+    base_profile.update(driver="GTiff",count=1,dtype="float32",nodata=np.nan,compress="deflate")
+    with rasterio.open(output_path,"w",**base_profile) as dst: dst.write(result,1)
+    return {"kind":"raster","path":output_path,"weights":weights.tolist(),"output_classes":output_classes,
+            "message":"Multi-raster weighted ranking completed."}
 
 
 def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
@@ -1347,7 +1375,7 @@ def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
         "od cost matrix", "location-allocation", "location allocation"
     }
     if key == "weighted overlay":
-        result = weighted_overlay(raster_path, second_raster_path, output_path, options)
+        result = weighted_overlay(raster_path, output_path, options)
     elif key in raster_ops:
         result = hydrology(raster_path, output_path, key, options)
     elif key in ("distance accumulation", "euclidean distance", "euclidean", "cost distance"):
