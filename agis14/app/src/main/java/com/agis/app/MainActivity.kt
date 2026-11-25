@@ -3801,7 +3801,7 @@ class MainActivity : Activity() {
                     }
                 }
             }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            return Spinner(this).apply { adapter = adapter; setSelection(selected.coerceIn(values.indices)) }
+            return Spinner(this).apply { this.adapter = adapter; setSelection(selected.coerceIn(values.indices)) }
                 .also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(44))) }
         }
 
