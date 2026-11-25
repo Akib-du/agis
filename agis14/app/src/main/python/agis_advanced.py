@@ -323,8 +323,9 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     except Exception:
         raise ValueError("The selected interpolation field must contain numeric values.")
     target_crs = options.get("crs", "EPSG:4326")
-    if target_crs != "EPSG:4326":
-        xs, ys = transform("EPSG:4326", target_crs, xs.tolist(), ys.tolist())
+    input_crs = options.get("input_crs", "EPSG:4326")
+    if input_crs != target_crs:
+        xs, ys = transform(input_crs, target_crs, xs.tolist(), ys.tolist())
         xs, ys = np.asarray(xs), np.asarray(ys)
     cell = max(1e-9, float(options.get("cell_size", 0.01)))
     buffer = float(options.get("buffer", cell * 2))
@@ -476,7 +477,7 @@ def zonal_statistics(raster_path, polygons_geojson, zone_field="", options=None)
 
 
 def viewshed(input_path, output_path, options=None):
-    from osgeo import gdal
+    from osgeo import gdal, ogr, osr
     options = options or {}
     src = gdal.Open(input_path, gdal.GA_ReadOnly)
     if src is None:
@@ -486,14 +487,13 @@ def viewshed(input_path, output_path, options=None):
     px, py = float(options.get("x",0)), float(options.get("y",0))
     try:
         if srs_text:
-            from osgeo import osr
             geographic = osr.SpatialReference()
             geographic.ImportFromEPSG(4326)
             raster_srs = osr.SpatialReference()
             raster_srs.ImportFromWkt(srs_text)
             if not raster_srs.IsSame(geographic):
                 coordinate_transform = osr.CoordinateTransformation(geographic, raster_srs)
-                point = ogr_point = __import__("osgeo").ogr.Geometry(__import__("osgeo").ogr.wkbPoint)
+                point = ogr.Geometry(ogr.wkbPoint)
                 point.AddPoint(px, py)
                 point.Transform(coordinate_transform)
                 px, py = point.GetX(), point.GetY()
@@ -700,7 +700,7 @@ def forest_feature_classification(geojson, target_field, predictor_fields):
             "model":"NumPy CART Random Forest","trees":len(trees),"classes":classes}
 
 
-def _network_graph(network, cost_field=""):
+def _network_graph(network, cost_field="", crs="EPSG:4326"):
     fs=_fc(network).get("features",[])
     nodes={}; coords=[]; adjacency=[]
     def node_index(x,y):
@@ -718,7 +718,15 @@ def _network_graph(network, cost_field=""):
             ids=[node_index(p[0],p[1]) for p in line]
             for i in range(len(ids)-1):
                 a,b=ids[i],ids[i+1]
-                cost=math.hypot(coords[a][0]-coords[b][0],coords[a][1]-coords[b][1])*factor
+                if str(crs).upper() in ("EPSG:4326", "OGC:CRS84"):
+                    lon1, lat1 = map(math.radians, coords[a])
+                    lon2, lat2 = map(math.radians, coords[b])
+                    dlat, dlon = lat2-lat1, lon2-lon1
+                    hav = math.sin(dlat/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin(dlon/2)**2
+                    length = 6371008.8 * 2 * math.asin(min(1.0, math.sqrt(max(0.0, hav))))
+                else:
+                    length = math.hypot(coords[a][0]-coords[b][0], coords[a][1]-coords[b][1])
+                cost=length*factor
                 adjacency[a].append((b,cost)); adjacency[b].append((a,cost))
     if not coords: raise ValueError("Network Analyst requires a LineString or MultiLineString layer.")
     return coords,adjacency
@@ -751,7 +759,7 @@ def _path(prev,target):
 def network_analysis(network, points_geojson=None, tool="route", options=None):
     options=options or {}
     cost_field=str(options.get("cost_field",""))
-    coords,adj=_network_graph(network,cost_field)
+    coords,adj=_network_graph(network,cost_field,options.get("network_crs","EPSG:4326"))
     tool=tool.lower()
     if tool in ("route","shortest path"):
         start=(float(options["start_x"]),float(options["start_y"]))
@@ -881,19 +889,24 @@ def _make_tin(geojson, field=""):
 
 def raster_to_point(input_path, maximum=100000):
     import rasterio
+    from rasterio.warp import transform
     with rasterio.open(input_path) as src:
         data=src.read(1)
         valid=np.isfinite(data)
         if src.nodata is not None:valid &= data!=src.nodata
         positions=np.argwhere(valid)
+        maximum=max(1,int(maximum))
         if len(positions)>maximum:
             stride=int(math.ceil(len(positions)/maximum));positions=positions[::stride]
+        xy=[src.transform*(int(c)+0.5,int(r)+0.5) for r,c in positions]
+        if src.crs and src.crs.to_string() != "EPSG:4326" and xy:
+            xx,yy=transform(src.crs,"EPSG:4326",[p[0] for p in xy],[p[1] for p in xy])
+            xy=list(zip(xx,yy))
         features=[]
-        for i,(r,c) in enumerate(positions):
-            x,y=src.transform*(c+0.5,r+0.5)
+        for i,((r,c),(x,y)) in enumerate(zip(positions,xy)):
             features.append(_feature({"type":"Point","coordinates":[float(x),float(y)]},
                                      {"value":float(data[r,c])},i+1))
-        return {"kind":"vector","geojson":_collection(features,str(src.crs)),"point_count":len(features)}
+        return {"kind":"vector","geojson":_collection(features),"crs":"EPSG:4326","point_count":len(features)}
 
 
 def raster_to_polyline(input_path, output_path, interval=10.0):
@@ -906,11 +919,19 @@ def raster_to_polyline(input_path, output_path, interval=10.0):
     layer.CreateField(ogr.FieldDefn("elevation",ogr.OFTReal))
     gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,[],0,0,layer,0,0)
     features=[]
+    source_srs=osr.SpatialReference()
+    source_srs.ImportFromWkt(src.GetProjection())
+    target_srs=osr.SpatialReference()
+    target_srs.ImportFromEPSG(4326)
+    coordinate_transform=osr.CoordinateTransformation(source_srs,target_srs) if not source_srs.IsSame(target_srs) else None
     for i,f in enumerate(layer):
         g=f.GetGeometryRef()
-        if g:features.append(_feature(json.loads(g.ExportToJson()),{"elevation":f.GetField("elevation")},i+1))
+        if g:
+            g=g.Clone()
+            if coordinate_transform is not None:g.Transform(coordinate_transform)
+            features.append(_feature(json.loads(g.ExportToJson()),{"elevation":f.GetField("elevation")},i+1))
     memory=None;src=None
-    return {"kind":"vector","geojson":_collection(features),"contours":len(features)}
+    return {"kind":"vector","geojson":_collection(features),"crs":"EPSG:4326","contours":len(features)}
 
 
 def las_capabilities():
