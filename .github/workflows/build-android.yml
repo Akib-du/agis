@@ -32,6 +32,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Compile embedded Python GIS modules
+        run: |
+          python -m py_compile \\
+            agis14/app/src/main/python/agis_runtime.py \\
+            agis14/app/src/main/python/agis_advanced.py
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
