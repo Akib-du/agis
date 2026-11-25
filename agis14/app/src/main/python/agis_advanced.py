@@ -88,13 +88,14 @@ def _raster_read(path):
     return src, data, valid
 
 
-def _priority_fill(elevation, valid):
-    """Priority-Flood sink filling. Returns a filled Float64 DEM."""
+def _priority_fill(elevation, valid, return_parent=False):
+    """Priority-Flood sink filling plus an acyclic flat-drainage parent tree."""
     h, w = elevation.shape
     if h * w > 1_200_000:
         raise ValueError("Hydrology is limited to 1.2 million cells per run on mobile. Clip the DEM to a smaller study area first.")
     filled = elevation.copy()
     seen = np.zeros((h, w), dtype=bool)
+    parent = np.full(h * w, -1, dtype=np.int64)
     heap = []
     for r in range(h):
         for c in (0, w - 1):
@@ -114,16 +115,17 @@ def _priority_fill(elevation, valid):
             if rr < 0 or cc < 0 or rr >= h or cc >= w or seen[rr, cc] or not valid[rr, cc]:
                 continue
             seen[rr, cc] = True
+            parent[rr * w + cc] = r * w + c
             filled[rr, cc] = max(filled[rr, cc], level)
             heapq.heappush(heap, (filled[rr, cc], rr, cc))
-    return filled
+    return (filled, parent) if return_parent else filled
 
 
 _D8 = [(-1, 0, 64), (-1, 1, 128), (0, 1, 1), (1, 1, 2),
        (1, 0, 4), (1, -1, 8), (0, -1, 16), (-1, -1, 32)]
 
 
-def _flow_graph(dem, valid, xres, yres):
+def _flow_graph(dem, valid, xres, yres, flat_parent=None):
     h, w = dem.shape
     direction = np.zeros((h, w), dtype=np.uint8)
     downstream = np.full((h, w), -1, dtype=np.int64)
@@ -143,6 +145,17 @@ def _flow_graph(dem, valid, xres, yres):
                     best_slope = slope
                     best_index = rr * w + cc
                     best_code = code
+            # A Priority-Flood parent resolves flat filled areas and closed
+            # depressions where a strict downhill neighbour does not exist.
+            if best_index < 0 and flat_parent is not None:
+                parent_index = int(flat_parent[r * w + c])
+                if parent_index >= 0:
+                    pr, pc = divmod(parent_index, w)
+                    offset_code = {( -1, 0):64, (-1, 1):128, (0, 1):1, (1, 1):2,
+                                   (1, 0):4, (1, -1):8, (0, -1):16, (-1, -1):32}
+                    code = offset_code.get((pr-r, pc-c), 0)
+                    if code:
+                        best_index, best_code = parent_index, code
             direction[r, c] = best_code
             downstream[r, c] = best_index
             if best_index >= 0:
@@ -175,8 +188,8 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             _save_raster(filled.astype("float32"), src, output_path, "float32", nodata)
             return {"kind": "raster", "path": output_path, "algorithm": "Priority-Flood sink fill"}
         xres, yres = abs(src.transform.a), abs(src.transform.e)
-        filled = _priority_fill(data, valid)
-        direction, downstream, topo = _flow_graph(filled, valid, xres, yres)
+        filled, flat_parent = _priority_fill(data, valid, return_parent=True)
+        direction, downstream, topo = _flow_graph(filled, valid, xres, yres, flat_parent)
         flat_valid = valid.ravel()
         if operation in ("flow direction", "flow direction d8", "d8"):
             result = direction.copy()
@@ -647,7 +660,18 @@ def spatial_statistics(geojson, tool, field, options=None):
         c = g.Centroid()
         centers.append((c.GetX(),c.GetY()))
     n = len(values)
-    dist = np.sqrt(((np.asarray(centers)[:,None,:]-np.asarray(centers)[None,:,:])**2).sum(axis=2))
+    center_array = np.asarray(centers, dtype="float64")
+    input_crs = options.get("input_crs", fc.get("aGIS_crs", "EPSG:4326"))
+    if _is_geographic_crs(input_crs):
+        radians = np.radians(center_array)
+        lon = radians[:, 0][:, None]
+        lat = radians[:, 1][:, None]
+        dlat = lat.T - lat
+        dlon = lon.T - lon
+        hav = np.sin(dlat/2.0)**2 + np.cos(lat)*np.cos(lat.T)*np.sin(dlon/2.0)**2
+        dist = 6371008.8 * 2.0 * np.arcsin(np.sqrt(np.clip(hav, 0.0, 1.0)))
+    else:
+        dist = np.sqrt(((center_array[:,None,:]-center_array[None,:,:])**2).sum(axis=2))
     weights = np.zeros((n,n),dtype="float64")
     mode = str(options.get("weights","queen")).lower()
     if mode == "distance":
@@ -794,6 +818,14 @@ def forest_feature_classification(geojson, target_field, predictor_fields):
             "model":"NumPy CART Random Forest","trees":len(trees),"classes":classes}
 
 
+def _is_geographic_crs(crs):
+    try:
+        from rasterio.crs import CRS
+        return bool(CRS.from_user_input(crs).is_geographic)
+    except Exception:
+        return str(crs).upper() in ("EPSG:4326", "OGC:CRS84")
+
+
 def _network_graph(network, cost_field="", crs="EPSG:4326"):
     fs = _fc(network).get("features", [])
     nodes = {}
@@ -822,7 +854,7 @@ def _network_graph(network, cost_field="", crs="EPSG:4326"):
             for i in range(len(ids)-1):
                 first = coords[ids[i]]
                 second = coords[ids[i+1]]
-                if str(crs).upper() in ("EPSG:4326", "OGC:CRS84"):
+                if _is_geographic_crs(crs):
                     lon1, lat1 = map(math.radians, first)
                     lon2, lat2 = map(math.radians, second)
                     dlat, dlon = lat2-lat1, lon2-lon1
@@ -855,7 +887,7 @@ def _network_graph(network, cost_field="", crs="EPSG:4326"):
 
 def _snap(coords,xy,crs="EPSG:4326"):
     """Snap to the nearest network vertex using CRS-aware horizontal distance."""
-    if str(crs).upper() in ("EPSG:4326","OGC:CRS84"):
+    if _is_geographic_crs(crs):
         lon,lat=map(math.radians,(float(xy[0]),float(xy[1])))
         def distance(i):
             x,y=map(math.radians,coords[i])
