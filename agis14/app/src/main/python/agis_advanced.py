@@ -211,12 +211,13 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             nodata = 255
             result[~valid] = nodata
         elif operation in ("stream order", "strahler order"):
+            # ESRI-style flow accumulation counts upstream cells, not the
+            # current cell. Each processed cell contributes itself + its upstream total.
             accumulation = np.zeros(data.size, dtype="float64")
-            accumulation[flat_valid] = 1.0
             for index in topo:
                 target = downstream[index]
                 if target >= 0:
-                    accumulation[target] += accumulation[index]
+                    accumulation[target] += accumulation[index] + 1.0
             threshold = max(1.0, float(options.get("stream_threshold", 10)))
             stream_mask = flat_valid & (accumulation >= threshold)
             stream_order = np.zeros(data.size, dtype=np.uint16)
@@ -240,12 +241,13 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             nodata = 65535
             result[~valid] = nodata
         else:
+            # ESRI-style flow accumulation counts upstream cells, not the
+            # current cell. Each processed cell contributes itself + its upstream total.
             accumulation = np.zeros(data.size, dtype="float64")
-            accumulation[flat_valid] = 1.0
             for index in topo:
                 target = downstream[index]
                 if target >= 0:
-                    accumulation[target] += accumulation[index]
+                    accumulation[target] += accumulation[index] + 1.0
             result = accumulation.reshape(data.shape).astype("float32")
             nodata = -9999.0
             result[~valid] = nodata
@@ -377,7 +379,12 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     if input_crs != target_crs:
         xs, ys = transform(input_crs, target_crs, xs.tolist(), ys.tolist())
         xs, ys = np.asarray(xs), np.asarray(ys)
-    cell = max(1e-9, float(options.get("cell_size", 0.01)))
+    # A sensible default must follow the output CRS units: degrees for geographic
+    # coordinates, metres (or native projected units) for projected coordinate systems.
+    from rasterio.crs import CRS
+    target_definition = CRS.from_user_input(target_crs)
+    default_cell_size = 0.0003 if target_definition.is_geographic else 30.0
+    cell = max(1e-9, float(options.get("cell_size", default_cell_size)))
     buffer = float(options.get("buffer", cell * 2))
     left, right = float(xs.min()-buffer), float(xs.max()+buffer)
     bottom, top = float(ys.min()-buffer), float(ys.max()+buffer)
@@ -605,8 +612,8 @@ def line_of_sight(input_path, options=None):
         elevations = np.asarray([v[0] for v in src.sample(coords)],dtype="float64")
         if src.nodata is not None:
             elevations[elevations==src.nodata]=np.nan
-        if not np.any(np.isfinite(elevations)):
-            raise ValueError("Line of Sight path does not cross valid DEM cells.")
+        if not np.isfinite(elevations[0]) or not np.isfinite(elevations[-1]):
+            raise ValueError("Line of Sight start and end locations must fall on valid DEM cells.")
         line_distance = np.linspace(0,1,samples)
         terrain = elevations
         ground_start = terrain[0]+observer_h
@@ -656,7 +663,10 @@ def spatial_statistics(geojson, tool, field, options=None):
             for i in range(n):
                 nn = np.argsort(dist[i])[1:min(5,n)]
                 weights[i,nn]=1.0
-    weights = weights / np.maximum(weights.sum(axis=1,keepdims=True),1.0)
+    # Keep the original binary weights for statistics whose formula uses S0 and
+    # sum(w_ij^2). A row-standardised copy is used for spatial lags/local regression.
+    binary_weights = weights.copy()
+    weights = binary_weights / np.maximum(binary_weights.sum(axis=1,keepdims=True),1.0)
     mean = float(values.mean())
     z = values-mean
     variance = float(np.sum(z*z)/n)
@@ -664,8 +674,10 @@ def spatial_statistics(geojson, tool, field, options=None):
         raise ValueError("The analysis field has no variation.")
     tool = tool.lower()
     if tool in ("global moran's i","global moran i","moran's i","morans i"):
-        s0 = float(weights.sum())
-        statistic = float(n/s0 * np.sum(weights*(z[:,None]*z[None,:])) / np.sum(z*z))
+        s0 = float(binary_weights.sum())
+        if s0 <= 0:
+            raise ValueError("No spatial neighbours were found for Global Moran's I.")
+        statistic = float(n/s0 * np.sum(binary_weights*(z[:,None]*z[None,:])) / np.sum(z*z))
         expected = -1.0/(n-1)
         result = [{"statistic":"Global Moran's I","value":statistic,"expected_under_null":expected,
                    "features":n,"spatial_weights":mode}]
@@ -675,13 +687,19 @@ def spatial_statistics(geojson, tool, field, options=None):
         s = float(vals.std())
         result = []
         for i in range(n):
-            wi = weights[i].copy()
+            # Getis-Ord Gi* includes the feature itself and uses the unstandardised
+            # binary neighbourhood weights in its expectation and variance.
+            wi = binary_weights[i].copy()
             wi[i] = 1.0
             sw = float(wi.sum())
             sw2 = float(np.sum(wi*wi))
             numerator = float(np.dot(wi,vals)-mean*sw)
             denom = s*math.sqrt(max(1e-20,(n*sw2-sw*sw)/(n-1)))
-            result.append({"feature_id":features[i].get("id",i+1),"Gi_star_z":numerator/denom if denom else 0.0})
+            z_score = numerator/denom if denom else 0.0
+            p_value = math.erfc(abs(z_score)/math.sqrt(2.0))
+            cluster = "Hot spot" if z_score >= 1.96 else ("Cold spot" if z_score <= -1.96 else "Not significant")
+            result.append({"feature_id":features[i].get("id",i+1),"Gi_star_z":z_score,
+                           "p_value_approx":p_value,"cluster_95":cluster})
     elif tool in ("local moran's i","local moran i","local morans i"):
         result = []
         m2 = float(np.sum(z*z)/n)
@@ -835,8 +853,33 @@ def _network_graph(network, cost_field="", crs="EPSG:4326"):
     return coords, adjacency
 
 
-def _snap(coords,xy):
+def _snap(coords,xy,crs="EPSG:4326"):
+    """Snap to the nearest network vertex using CRS-aware horizontal distance."""
+    if str(crs).upper() in ("EPSG:4326","OGC:CRS84"):
+        lon,lat=map(math.radians,(float(xy[0]),float(xy[1])))
+        def distance(i):
+            x,y=map(math.radians,coords[i])
+            dlat=y-lat;dlon=x-lon
+            hav=math.sin(dlat/2)**2+math.cos(lat)*math.cos(y)*math.sin(dlon/2)**2
+            return 6371008.8*2*math.asin(min(1.0,math.sqrt(max(0.0,hav))))
+        return min(range(len(coords)),key=distance)
     return min(range(len(coords)),key=lambda i:(coords[i][0]-xy[0])**2+(coords[i][1]-xy[1])**2)
+
+
+def _transform_xy(x,y,source_crs,target_crs):
+    """Transform one XY pair with traditional GIS x/y axis order."""
+    if not source_crs or not target_crs or str(source_crs).upper()==str(target_crs).upper():
+        return float(x),float(y)
+    from rasterio.warp import transform
+    xs,ys=transform(source_crs,target_crs,[float(x)],[float(y)])
+    return float(xs[0]),float(ys[0])
+
+
+def _points_in_network_crs(points_geojson,source_crs,target_crs):
+    fc=_fc(points_geojson)
+    source=source_crs or fc.get("aGIS_crs") or target_crs
+    return [(*_transform_xy(x,y,source,target_crs),props)
+            for x,y,props in _point_features(fc)]
 
 
 def _dijkstra(coords,adj,source):
@@ -862,14 +905,17 @@ def _path(prev,target):
 def network_analysis(network, points_geojson=None, tool="route", options=None):
     options = options or {}
     cost_field = str(options.get("cost_field", ""))
-    coords, adjacency = _network_graph(network, cost_field, options.get("network_crs", "EPSG:4326"))
+    network_crs = options.get("network_crs", "EPSG:4326")
+    coords, adjacency = _network_graph(network, cost_field, network_crs)
     if len(coords) > 50000:
         raise ValueError("Network analysis is limited to 50,000 junctions on mobile. Simplify the network first.")
     tool = tool.lower()
+    # Coordinate parameters are entered as longitude/latitude; point input layers
+    # are transformed from their own CRS onto the network's coordinate system.
     if tool in ("route", "shortest path"):
-        start = (float(options["start_x"]), float(options["start_y"]))
-        end = (float(options["end_x"]), float(options["end_y"]))
-        origin, destination = _snap(coords, start), _snap(coords, end)
+        start = _transform_xy(options["start_x"], options["start_y"], "EPSG:4326", network_crs)
+        end = _transform_xy(options["end_x"], options["end_y"], "EPSG:4326", network_crs)
+        origin, destination = _snap(coords, start, network_crs), _snap(coords, end, network_crs)
         distances, previous = _dijkstra(coords, adjacency, origin)
         path = _path(previous, destination)
         if not path or not math.isfinite(distances[destination]):
@@ -881,13 +927,13 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
     if tool in ("closest facility", "closest facility analysis"):
         if not points_geojson:
             raise ValueError("Select a point facility layer.")
-        targets = _point_features(_fc(points_geojson))
-        start = (float(options["start_x"]), float(options["start_y"]))
-        origin = _snap(coords, start)
+        targets = _points_in_network_crs(points_geojson, options.get("second_input_crs"), network_crs)
+        start = _transform_xy(options["start_x"], options["start_y"], "EPSG:4326", network_crs)
+        origin = _snap(coords, start, network_crs)
         distances, previous = _dijkstra(coords, adjacency, origin)
         best = None
         for x, y, props in targets:
-            node = _snap(coords, (x, y))
+            node = _snap(coords, (x, y), network_crs)
             if best is None or distances[node] < best[0]:
                 best = (distances[node], node, props)
         if best is None or not math.isfinite(best[0]):
@@ -897,11 +943,11 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
             {"type":"LineString","coordinates":[list(coords[i]) for i in path]},
             {"cost":best[0],"facility":json.dumps(best[2])})])}
     if tool in ("service area", "service area analysis"):
-        start = (float(options["start_x"]), float(options["start_y"]))
+        start = _transform_xy(options["start_x"], options["start_y"], "EPSG:4326", network_crs)
         limit = float(options.get("max_cost", 1000))
         if limit < 0:
             raise ValueError("Service-area cost threshold cannot be negative.")
-        origin = _snap(coords, start)
+        origin = _snap(coords, start, network_crs)
         distances, _ = _dijkstra(coords, adjacency, origin)
         features = []
         for u, edges in enumerate(adjacency):
@@ -913,10 +959,12 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
         return {"kind":"vector","geojson":_collection(features),
                 "summary":{"reachable_nodes":sum(math.isfinite(d) and d<=limit for d in distances)}}
     if tool in ("od cost matrix", "od matrix"):
-        points = _point_features(_fc(points_geojson or network))
+        points = _points_in_network_crs(points_geojson or network,
+                                        options.get("second_input_crs") if points_geojson else network_crs,
+                                        network_crs)
         if len(points) > 100:
             raise ValueError("OD Cost Matrix is limited to 100 points per run on mobile.")
-        point_nodes = [_snap(coords, (x, y)) for x, y, _ in points]
+        point_nodes = [_snap(coords, (x, y), network_crs) for x, y, _ in points]
         rows = []
         for i, source_node in enumerate(point_nodes):
             distances, _ = _dijkstra(coords, adjacency, source_node)
@@ -928,7 +976,7 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
     if tool in ("location-allocation", "location allocation"):
         if not points_geojson:
             raise ValueError("Select a demand point layer.")
-        demands = _point_features(_fc(points_geojson))
+        demands = _points_in_network_crs(points_geojson, options.get("second_input_crs"), network_crs)
         if len(demands) > 250:
             raise ValueError("Location-Allocation is limited to 250 demand points per run on mobile.")
         facility_text = str(options.get("facilities", ""))
@@ -943,8 +991,9 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
             raise ValueError("Enter facility coordinates as x,y|x,y in the parameters.")
         if len(facilities) > 100:
             raise ValueError("Location-Allocation is limited to 100 candidate facilities on mobile.")
-        facility_nodes = [_snap(coords, facility) for facility in facilities]
-        demand_nodes = [_snap(coords, demand[:2]) for demand in demands]
+        facilities = [_transform_xy(x, y, "EPSG:4326", network_crs) for x, y in facilities]
+        facility_nodes = [_snap(coords, facility, network_crs) for facility in facilities]
+        demand_nodes = [_snap(coords, demand[:2], network_crs) for demand in demands]
         facility_distances = []
         for node in facility_nodes:
             distances, _ = _dijkstra(coords, adjacency, node)
