@@ -4058,7 +4058,7 @@ class MainActivity : Activity() {
             "Stream Order", "Distance Accumulation", "Cost Distance", "Focal Statistics",
             "Block Statistics", "Viewshed", "Line of Sight", "Raster To Point", "Raster To Polyline")
         val needsSecondVector = toolName in setOf("Closest Facility", "OD Cost Matrix", "Location-Allocation")
-        val needsSecondRaster = toolName in setOf("Cost Distance", "Weighted Overlay")
+        val needsSecondRaster = toolName == "Cost Distance"
         if (needsRaster && rasters.none { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }) {
             message("Load a readable source raster before running $toolName"); return
         }
@@ -4086,10 +4086,27 @@ class MainActivity : Activity() {
             spinner(layers.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
         } else null
         val rasterChoices = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
-        val rasterSpinner = if (needsRaster) {
+        val weightedOverlay = toolName == "Weighted Overlay"
+        val selectedWeightedRasters = mutableListOf<GisRasterLayer>()
+        val rasterSpinner = if (needsRaster && !weightedOverlay) {
             label(if (toolName == "Zonal Statistics") "VALUE RASTER" else "INPUT RASTER / DEM")
             spinner(rasterChoices.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
         } else null
+        if (weightedOverlay) {
+            label("INPUT RASTERS • SELECT MULTIPLE")
+            val chooseRasters = smallButton("Choose rasters (0 selected)") {
+                val checked = BooleanArray(rasterChoices.size) { i -> selectedWeightedRasters.any { it.id == rasterChoices[i].id } }
+                AlertDialog.Builder(this).setTitle("Weighted Overlay • Input rasters")
+                    .setMultiChoiceItems(rasterChoices.map { it.name }.toTypedArray(), checked) { _, which, isChecked ->
+                        val layer = rasterChoices[which]
+                        if (isChecked && selectedWeightedRasters.none { it.id == layer.id }) selectedWeightedRasters.add(layer)
+                        if (!isChecked) selectedWeightedRasters.removeAll { it.id == layer.id }
+                    }.setPositiveButton("Done") { _, _ ->
+                        chooseRasters.text = "Choose rasters (${selectedWeightedRasters.size} selected)"
+                    }.setNegativeButton("Cancel", null).show()
+            }
+            panel.addView(chooseRasters, LinearLayout.LayoutParams(-1, dp(46)))
+        }
         val secondRasterSpinner = if (needsSecondRaster) {
             label("COST / FRICTION RASTER")
             spinner(rasterChoices.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
@@ -4112,8 +4129,8 @@ class MainActivity : Activity() {
             "OD Cost Matrix" -> "cost_field=MINUTES"
             "Location-Allocation" -> "facilities=90.40,23.80|90.50,23.90; facility_count=1; cost_field=MINUTES"
             "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
-            "Weighted Overlay" -> "weight1=50; weight2=50 (percent; inputs must already share a scale)"
-            "Stream Order" -> "stream_threshold=10"
+            "Weighted Overlay" -> "weights=50,50; from=1; to=5; by=1; ranks=1,2,3,4,5|5,4,3,2,1; output_classes=5"
+            "Stream Order" -> "stream_threshold=1000 (upstream cells; increase to remove minor channels)"
             "IDW Interpolation" -> "method=IDW; cell_size=30 (projected) or 0.0003 (geographic); power=2; buffer=2 cells"
             "Kriging Interpolation" -> "method=kriging; cell_size=30 (projected) or 0.0003 (geographic); range=auto"
             "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=30 (projected) or 0.0003 (geographic); buffer=2 cells"
@@ -4127,7 +4144,9 @@ class MainActivity : Activity() {
             else -> "cost_field=; stat=mean; window=3"
         }
         val parameters = EditText(this).apply {
-            hint = parameterHint; minLines = 2; maxLines = 4; textSize = 12f
+            hint = parameterHint
+            if (toolName == "Stream Order") setText("stream_threshold=1000")
+            minLines = 2; maxLines = 5; textSize = 12f
             setTextColor(uiText); setHintTextColor(uiMuted); typeface = android.graphics.Typeface.MONOSPACE
             setPadding(dp(8), dp(7), dp(8), dp(7)); setBackgroundColor(0xff304354.toInt())
         }
@@ -4145,7 +4164,10 @@ class MainActivity : Activity() {
                 val secondIndex = secondVectorSpinner?.selectedItemPosition ?: 0
                 val raster = rasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
                 val secondRaster = secondRasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
-                if (needsRaster && raster == null) { message("Select an input raster"); return@setOnClickListener }
+                if (needsRaster && !weightedOverlay && raster == null) { message("Select an input raster"); return@setOnClickListener }
+                if (weightedOverlay && selectedWeightedRasters.size < 2) {
+                    message("Select at least two input rasters"); return@setOnClickListener
+                }
                 if (needsVector && inputIndex !in layers.indices) { message("Select an input vector layer"); return@setOnClickListener }
                 if (needsSecondVector && (secondIndex !in layers.indices || secondIndex == inputIndex)) {
                     message("Select a different second input layer"); return@setOnClickListener
@@ -4166,16 +4188,24 @@ class MainActivity : Activity() {
                     val p = token.trim(); val eq = p.indexOf('=')
                     if (eq > 0) opts.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim())
                 }
-                if (toolName == "Weighted Overlay") {
-                    val weightTokens = parameters.text.toString().split(";").mapNotNull { token ->
-                        val parts = token.trim().split("=", limit = 2)
-                        if (parts.size == 2 && parts[0].trim() in setOf("weight1", "weight2"))
-                            parts[0].trim() to (parts[1].trim().toDoubleOrNull() ?: Double.NaN)
-                        else null
+                if (weightedOverlay) {
+                    val weights = opts.optString("weights").split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                    if (weights.size != selectedWeightedRasters.size || weights.any { !it.isFinite() || it < 0.0 } || weights.sum() <= 0.0) {
+                        message("Enter one non-negative weight per selected raster; total must be greater than zero"); return@setOnClickListener
                     }
-                    if (weightTokens.any { !it.second.isFinite() || it.second < 0.0 } ||
-                        weightTokens.sumOf { it.second } <= 0.0) {
-                        message("Weighted Overlay weights must be non-negative and sum to more than zero"); return@setOnClickListener
+                    val from = opts.optString("from", "1").toDoubleOrNull()
+                    val to = opts.optString("to", "5").toDoubleOrNull()
+                    val by = opts.optString("by", "1").toDoubleOrNull()
+                    val outputClasses = opts.optString("output_classes", "5").toIntOrNull()
+                    if (from == null || to == null || by == null || by <= 0 || to < from || outputClasses !in 2..255) {
+                        message("Check From, To, By and output_classes (2–255)"); return@setOnClickListener
+                    }
+                    val expectedCount = kotlin.math.floor((to - from) / by + 1e-8).toInt() + 1
+                    val rankGroups = opts.optString("ranks").split("|")
+                    if (rankGroups.size != selectedWeightedRasters.size || rankGroups.any { group ->
+                        group.split(",").mapNotNull { it.trim().toDoubleOrNull() }.size != expectedCount
+                    }) {
+                        message("Provide one rank per input class for each raster; separate raster rank lists with |"); return@setOnClickListener
                     }
                 }
                 if (toolName == "Define Projection" && !opts.has("crs")) opts.put("crs", "EPSG:4326")
@@ -4189,13 +4219,16 @@ class MainActivity : Activity() {
                 val output = File(cacheDir, "agis_advanced_${System.currentTimeMillis()}.$ext")
                 val inputJson = vectorSpinner?.let { GeoJson.encode(layers[inputIndex]) } ?: ""
                 val secondJson = secondVectorSpinner?.let { GeoJson.encode(layers[secondIndex]) } ?: ""
+                val advancedRasterPath = if (weightedOverlay) JSONArray().apply {
+                    selectedWeightedRasters.forEach { put(it.sourcePath) }
+                }.toString() else raster?.sourcePath ?: ""
                 val inputLayer = vectorSpinner?.let { layers[inputIndex] }
                 dialog.dismiss()
                 status.text = "$toolName running…"; showToolProgress("$toolName processing")
                 Thread {
                     val result = runCatching {
                         PythonEngine.advancedTool(this, toolName, inputJson, secondJson,
-                            raster?.sourcePath ?: "", secondRaster?.sourcePath ?: "", opts.toString(), output.absolutePath)
+                            advancedRasterPath, secondRaster?.sourcePath ?: "", opts.toString(), output.absolutePath)
                     }
                     runOnUiThread {
                         hideToolProgress()
