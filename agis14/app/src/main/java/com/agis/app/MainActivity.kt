@@ -4092,9 +4092,9 @@ class MainActivity : Activity() {
             "Location-Allocation" -> "facilities=90.40,23.80|90.50,23.90; facility_count=1; cost_field=MINUTES"
             "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
             "Stream Order" -> "stream_threshold=10"
-            "IDW Interpolation" -> "method=IDW; cell_size=0.01; power=2; buffer=0.02"
-            "Kriging Interpolation" -> "method=kriging; cell_size=0.01; range=1"
-            "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=0.01; buffer=0.02"
+            "IDW Interpolation" -> "method=IDW; cell_size=30 (projected) or 0.0003 (geographic); power=2; buffer=2 cells"
+            "Kriging Interpolation" -> "method=kriging; cell_size=30 (projected) or 0.0003 (geographic); range=auto"
+            "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=30 (projected) or 0.0003 (geographic); buffer=2 cells"
             "OLS", "GWR" -> "weights=queen; predictors=FIELD_A,FIELD_B; bandwidth=0.1"
             "Forest-based ML" -> "target_field=CLASS; predictors=FIELD_A,FIELD_B"
             "Create TIN" -> "field=ELEVATION"
@@ -4111,7 +4111,7 @@ class MainActivity : Activity() {
         }
         panel.addView(parameters, LinearLayout.LayoutParams(-1, dp(94)))
         panel.addView(TextView(this).apply {
-            text = "Use semicolon-separated key=value pairs. Coordinates are longitude/latitude for geographic data. Raster outputs keep the source grid and CRS."
+            text = "Use semicolon-separated key=value pairs. Coordinate parameters are longitude/latitude; point layers are transformed to the selected network CRS. Network lines must be noded at junctions. Raster outputs keep the source grid and CRS."
             textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(7), 0, dp(2))
         })
         val dialog = AlertDialog.Builder(this).setTitle("$toolName • Parameters")
@@ -4149,6 +4149,7 @@ class MainActivity : Activity() {
                     opts.put("crs", layers[inputIndex].crs)
                 }
                 if (needsVector) opts.put("input_crs", layers[inputIndex].crs)
+                if (needsSecondVector) opts.put("second_input_crs", layers[secondIndex].crs)
                 if (toolName in networkTools && needsVector) opts.put("network_crs", layers[inputIndex].crs)
                 val ext = if (toolName == "Vector To CAD (DXF)") "dxf" else "tif"
                 val output = File(cacheDir, "agis_advanced_${System.currentTimeMillis()}.$ext")
