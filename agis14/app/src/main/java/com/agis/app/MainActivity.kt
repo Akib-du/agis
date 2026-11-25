@@ -2309,8 +2309,28 @@ class MainActivity : Activity() {
                     isChecked = layer.visible
                     setOnCheckedChangeListener { _, visible -> layer.visible = visible; render() }
                 })
+                val vectorSwatch = View(this).apply {
+                    val style = layer.symbology
+                    val color = runCatching { Color.parseColor(when (layer.geometryType.lowercase()) {
+                        "point", "multipoint" -> style.pointColor
+                        "linestring", "multilinestring" -> style.lineColor
+                        else -> style.fillColor
+                    }) }.getOrDefault(0xff70a7d8.toInt())
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = if (layer.geometryType.lowercase() in setOf("point", "multipoint"))
+                            android.graphics.drawable.GradientDrawable.OVAL else android.graphics.drawable.GradientDrawable.RECTANGLE
+                        setColor(color)
+                        setStroke(dp(1), runCatching { Color.parseColor(style.outlineColor) }.getOrDefault(0xff233746.toInt()))
+                        cornerRadius = dp(2).toFloat()
+                    }
+                    alpha = style.opacity.coerceIn(0.15f, 1f)
+                    setOnClickListener { showVectorSymbology(layer) }
+                }
+                row.addView(vectorSwatch, LinearLayout.LayoutParams(dp(17), dp(17)).apply {
+                    gravity = Gravity.CENTER_VERTICAL; setMargins(dp(2), 0, dp(5), 0)
+                })
                 row.addView(TextView(this).apply {
-                    text = "■  ${layer.name}  ·  ${layer.features.size}  ·  ${layer.geometryType}"
+                    text = "${layer.name}  ·  ${layer.features.size}  ·  ${layer.geometryType}"
                     textSize = 11f; setTypeface(null, 1); setTextColor(uiText); maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END; includeFontPadding = false
                     setPadding(dp(3), 0, dp(3), 0)
