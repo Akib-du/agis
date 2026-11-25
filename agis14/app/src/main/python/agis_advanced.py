@@ -345,6 +345,9 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     power = float(options.get("power", 2.0))
     output = np.full((height, width), np.nan, dtype="float32")
     if method in ("kriging", "ordinary kriging"):
+        if len(xs) > 500 or width * height > 100_000:
+            raise ValueError("Kriging is limited to 500 sample points and 100,000 output cells on mobile.")
+        d = np.hypot(xs[:, None] - xs[None, :], ys[:, None] - ys[None, :])
         sill = float(np.var(values)) or 1.0
         range_v = float(options.get("range", max(right-left, top-bottom, cell)))
         cov = sill * np.exp(-d/max(range_v, cell))
@@ -399,6 +402,8 @@ def focal_block(input_path, output_path, stat="mean", window=3, block=False):
             size += 1
         if size > 51:
             raise ValueError("Window size must be 1–51.")
+        if stat not in ("mean", "sum", "min", "max", "std"):
+            raise ValueError("Supported focal/block statistics: mean, sum, min, max, std.")
         if block:
             h = data.shape[0] // size
             w = data.shape[1] // size
@@ -887,17 +892,38 @@ def _vector_management(geojson, tool, options=None):
 
 def _make_tin(geojson, field=""):
     from osgeo import ogr
-    pts=_point_features(_fc(geojson))
-    multipoint=ogr.Geometry(ogr.wkbMultiPoint)
-    for x,y,props in pts:
-        p=ogr.Geometry(ogr.wkbPoint);p.AddPoint_2D(x,y);multipoint.AddGeometry(p)
-    triangles=multipoint.DelaunayTriangulation(0.0,False)
-    if triangles is None:raise ValueError("GDAL could not triangulate the points. Need at least three non-collinear points.")
-    out=[]
+    fc = _fc(geojson)
+    multipoint = ogr.Geometry(ogr.wkbMultiPoint25D)
+    point_count = 0
+    for feature in fc.get("features", []):
+        geom = feature.get("geometry") or {}
+        if geom.get("type") != "Point":
+            continue
+        coords = geom.get("coordinates") or []
+        if len(coords) < 2:
+            continue
+        props = feature.get("properties") or {}
+        if len(coords) >= 3:
+            z = float(coords[2])
+        elif field and props.get(field) not in (None, ""):
+            z = float(props[field])
+        else:
+            raise ValueError("Create TIN requires Z coordinates or a numeric elevation field.")
+        point = ogr.Geometry(ogr.wkbPoint25D)
+        point.AddPoint(float(coords[0]), float(coords[1]), z)
+        multipoint.AddGeometry(point)
+        point_count += 1
+    if point_count < 3:
+        raise ValueError("TIN requires at least three point samples.")
+    triangles = multipoint.DelaunayTriangulation(0.0, False)
+    if triangles is None:
+        raise ValueError("GDAL could not triangulate the points. Check for collinear or duplicate XY points.")
+    out = []
     for i in range(triangles.GetGeometryCount()):
-        g=triangles.GetGeometryRef(i)
-        out.append(_feature(json.loads(g.ExportToJson()),{"triangle_id":i+1},i+1))
-    return {"kind":"vector","geojson":_collection(out),"triangles":len(out)}
+        geom = triangles.GetGeometryRef(i)
+        out.append(_feature(json.loads(geom.ExportToJson()), {"triangle_id": i+1}, i+1))
+    return {"kind":"vector","geojson":_collection(out,fc.get("aGIS_crs")),
+            "crs":fc.get("aGIS_crs","EPSG:4326"),"triangles":len(out),"points":point_count}
 
 
 def raster_to_point(input_path, maximum=100000):
