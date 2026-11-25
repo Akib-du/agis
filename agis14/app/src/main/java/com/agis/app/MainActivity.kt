@@ -5635,7 +5635,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun showLayout() { LayoutSession.set(layers.toList(), rasters.toList()); startActivity(Intent(this, LayoutActivity::class.java)) }
+    private fun showLayout() { LayoutSession.set(layers, rasters); startActivity(Intent(this, LayoutActivity::class.java)) }
     private fun message(text: String) { AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", null).show() }
 
     override fun onStart() { super.onStart(); mapView.onStart() }
