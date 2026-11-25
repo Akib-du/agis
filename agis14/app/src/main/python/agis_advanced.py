@@ -1027,50 +1027,72 @@ def vector_to_cad(input_geojson, output_path):
 def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
                       second_raster_path="", options_json="{}", output_path=""):
     """One entry point used by Kotlin. Returns a JSON object string."""
-    options=_loads(options_json)
-    key=str(tool).strip().lower()
-    raster_ops={"fill","fill sinks","fill depressions","flow direction","flow direction d8",
-                "d8","flow accumulation","watershed","basin","stream order","strahler order"}
+    options = _loads(options_json)
+    key = str(tool).strip().lower()
+    raster_ops = {
+        "fill", "fill sinks", "fill depressions", "flow direction", "flow direction d8",
+        "d8", "flow accumulation", "watershed", "basin", "stream order", "strahler order"
+    }
+    interpolation_names = {
+        "interpolation", "idw", "inverse distance weighted", "idw interpolation",
+        "kriging", "ordinary kriging", "kriging interpolation", "nearest neighbor interpolation"
+    }
+    statistics_names = {
+        "global moran's i", "global moran i", "getis-ord gi*", "getis ord gi*",
+        "local moran's i", "local moran i", "ols", "gwr"
+    }
+    network_names = {
+        "route", "shortest path", "closest facility", "service area",
+        "od cost matrix", "location-allocation", "location allocation"
+    }
     if key in raster_ops:
-        result=hydrology(raster_path,output_path,tool,options)
-    elif key in ("distance accumulation","euclidean distance","euclidean","cost distance"):
-        result=distance_analysis(raster_path,output_path,tool,second_raster_path or None,options)
-    elif key in ("interpolation","idw","inverse distance weighted","kriging","ordinary kriging","spline","nearest neighbor interpolation"):
-        method=options.get("method",tool if key!="interpolation" else "IDW")
-        result=interpolation(input_geojson,output_path,method,options.get("field",""),options)
-    elif key in ("focal statistics","block statistics"):
-        result=focal_block(raster_path,output_path,options.get("stat","mean"),int(options.get("window",3)),key=="block statistics")
-    elif key=="zonal statistics":
-        result=zonal_statistics(raster_path,input_geojson,options.get("field",""),options)
-    elif key=="viewshed":
-        result=viewshed(raster_path,output_path,options)
-    elif key=="line of sight":
-        result=line_of_sight(raster_path,options)
-    elif key in ("global moran's i","global moran i","getis-ord gi*","getis ord gi*","local moran's i","local moran i","ols","gwr"):
-        result=spatial_statistics(input_geojson,tool,options.get("field",""),options)
-    elif key in ("forest-based ml","forest based ml","forest classification"):
-        result=forest_feature_classification(input_geojson,options.get("target_field",""),options.get("predictors",""))
-    elif key in ("route","closest facility","service area","od cost matrix","location allocation"):
-        result=network_analysis(input_geojson,second_geojson,tool,options)
-    elif key in ("define projection","repair geometry","feature to point","feature to polygon"):
-        result=_vector_management(input_geojson,tool,options)
-        if key=="define projection":result["crs"]=options.get("crs","EPSG:4326")
-    elif key=="create tin":
-        result=_make_tin(input_geojson,options.get("field",""))
-    elif key=="raster to point":
-        result=raster_to_point(raster_path,int(options.get("maximum",100000)))
-    elif key in ("raster to polyline","contour to polyline"):
-        result=raster_to_polyline(raster_path,output_path,float(options.get("interval",10)))
-    elif key=="driver capabilities":
-        result=las_capabilities()
+        result = hydrology(raster_path, output_path, key, options)
+    elif key in ("distance accumulation", "euclidean distance", "euclidean", "cost distance"):
+        result = distance_analysis(raster_path, output_path, key, second_raster_path or None, options)
+    elif key in interpolation_names:
+        default_method = {
+            "interpolation": "IDW", "idw": "IDW", "inverse distance weighted": "IDW",
+            "idw interpolation": "IDW", "kriging": "kriging", "ordinary kriging": "kriging",
+            "kriging interpolation": "kriging", "nearest neighbor interpolation": "nearest"
+        }.get(key, "IDW")
+        result = interpolation(input_geojson, output_path, options.get("method", default_method),
+                               options.get("field", ""), options)
+    elif key in ("focal statistics", "block statistics"):
+        result = focal_block(raster_path, output_path, options.get("stat", "mean"),
+                             int(options.get("window", 3)), key == "block statistics")
+    elif key == "zonal statistics":
+        result = zonal_statistics(raster_path, input_geojson, options.get("field", ""), options)
+    elif key == "viewshed":
+        result = viewshed(raster_path, output_path, options)
+    elif key == "line of sight":
+        result = line_of_sight(raster_path, options)
+    elif key in statistics_names:
+        result = spatial_statistics(input_geojson, tool, options.get("field", ""), options)
+    elif key in ("forest-based ml", "forest based ml", "forest classification"):
+        result = forest_feature_classification(input_geojson, options.get("target_field", ""),
+                                               options.get("predictors", ""))
+    elif key in network_names:
+        result = network_analysis(input_geojson, second_geojson, tool, options)
+    elif key in ("define projection", "repair geometry", "feature to point", "feature to polygon"):
+        result = _vector_management(input_geojson, tool, options)
+        if key == "define projection":
+            result["crs"] = options.get("crs", "EPSG:4326")
+    elif key == "create tin":
+        result = _make_tin(input_geojson, options.get("field", ""))
+    elif key == "raster to point":
+        result = raster_to_point(raster_path, int(options.get("maximum", 100000)))
+    elif key in ("raster to polyline", "contour to polyline"):
+        result = raster_to_polyline(raster_path, output_path, float(options.get("interval", 10)))
+    elif key == "driver capabilities":
+        result = las_capabilities()
     elif key == "excel to table":
-        result=excel_conversion(options.get("input_file",""),output_path,int(options.get("sheet",0)))
+        result = excel_conversion(options.get("input_file", ""), output_path, int(options.get("sheet", 0)))
     elif key == "cad conversion":
-        result=cad_conversion(options.get("input_file",""),output_path)
+        result = cad_conversion(options.get("input_file", ""), output_path)
     elif key == "las/laz processing":
-        result=las_processing(options.get("input_file",""),output_path,options.get("operation","inspect"))
-    elif key in ("export cad","vector to cad","vector to cad (dxf)"):
-        result=vector_to_cad(input_geojson,output_path)
+        result = las_processing(options.get("input_file", ""), output_path, options.get("operation", "inspect"))
+    elif key in ("export cad", "vector to cad", "vector to cad (dxf)"):
+        result = vector_to_cad(input_geojson, output_path)
     else:
-        raise ValueError("Tool is not implemented: "+str(tool))
-    return json.dumps(result,allow_nan=False)
+        raise ValueError("Tool is not implemented: " + str(tool))
+    return json.dumps(result, allow_nan=False)
