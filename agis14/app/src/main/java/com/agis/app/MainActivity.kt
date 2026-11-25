@@ -4033,12 +4033,15 @@ class MainActivity : Activity() {
             "Line of Sight", "Zonal Statistics", "Raster To Point", "Raster To Polyline")
         val networkTools = setOf("Route", "Closest Facility", "Service Area", "OD Cost Matrix", "Location-Allocation")
         val needsRaster = toolName in rasterTools
+        val needsVector = toolName !in setOf("Fill", "Flow Direction", "Flow Accumulation", "Watershed",
+            "Stream Order", "Distance Accumulation", "Cost Distance", "Focal Statistics",
+            "Block Statistics", "Viewshed", "Line of Sight", "Raster To Point", "Raster To Polyline")
         val needsSecondVector = toolName in setOf("Closest Facility", "OD Cost Matrix", "Location-Allocation")
         val needsSecondRaster = toolName == "Cost Distance"
         if (needsRaster && rasters.none { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }) {
             message("Load a readable source raster before running $toolName"); return
         }
-        if (layers.isEmpty()) { message("Load a vector layer before running $toolName"); return }
+        if (needsVector && layers.isEmpty()) { message("Load a vector layer before running $toolName"); return }
         if (needsSecondVector && layers.size < 2) { message("$toolName requires a second point layer"); return }
         if (needsSecondRaster && rasters.count { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() } < 2) {
             message("Cost Distance requires a source raster and a separate cost/friction raster"); return
@@ -4053,9 +4056,10 @@ class MainActivity : Activity() {
         fun spinner(items: List<String>): Spinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
         }
-        label(if (toolName in networkTools) "NETWORK / INPUT VECTOR" else "INPUT VECTOR")
-        val vectorSpinner = spinner(layers.map { it.name })
-        panel.addView(vectorSpinner, LinearLayout.LayoutParams(-1, dp(46)))
+        val vectorSpinner = if (needsVector) {
+            label(if (toolName in networkTools) "NETWORK / INPUT VECTOR" else "INPUT VECTOR")
+            spinner(layers.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
+        } else null
         val secondVectorSpinner = if (needsSecondVector) {
             label(if (toolName == "Closest Facility") "FACILITY POINT LAYER" else "SECOND / DEMAND POINT LAYER")
             spinner(layers.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
@@ -4085,7 +4089,7 @@ class MainActivity : Activity() {
             "Closest Facility" -> "start_x=90.40; start_y=23.80; cost_field=MINUTES"
             "Service Area" -> "start_x=90.40; start_y=23.80; max_cost=1000; cost_field=MINUTES"
             "OD Cost Matrix" -> "cost_field=MINUTES"
-            "Location-Allocation" -> "facilities=90.40,23.80;90.50,23.90; facility_count=1; cost_field=MINUTES"
+            "Location-Allocation" -> "facilities=90.40,23.80|90.50,23.90; facility_count=1; cost_field=MINUTES"
             "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
             "IDW Interpolation" -> "method=IDW; cell_size=0.01; power=2; buffer=0.02"
             "Kriging Interpolation" -> "method=kriging; cell_size=0.01; range=1"
@@ -4113,12 +4117,12 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null).setPositiveButton("Run", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val inputIndex = vectorSpinner.selectedItemPosition
+                val inputIndex = vectorSpinner?.selectedItemPosition ?: 0
                 val secondIndex = secondVectorSpinner?.selectedItemPosition ?: 0
                 val raster = rasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
                 val secondRaster = secondRasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
                 if (needsRaster && raster == null) { message("Select an input raster"); return@setOnClickListener }
-                if (inputIndex !in layers.indices) { message("Select an input vector layer"); return@setOnClickListener }
+                if (needsVector && inputIndex !in layers.indices) { message("Select an input vector layer"); return@setOnClickListener }
                 if (needsSecondVector && (secondIndex !in layers.indices || secondIndex == inputIndex)) {
                     message("Select a different second input layer"); return@setOnClickListener
                 }
@@ -4142,11 +4146,13 @@ class MainActivity : Activity() {
                 if (toolName in setOf("IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation")) {
                     opts.put("crs", layers[inputIndex].crs)
                 }
+                if (needsVector) opts.put("input_crs", layers[inputIndex].crs)
+                if (toolName in networkTools && needsVector) opts.put("network_crs", layers[inputIndex].crs)
                 val ext = if (toolName == "Vector To CAD (DXF)") "dxf" else "tif"
                 val output = File(cacheDir, "agis_advanced_${System.currentTimeMillis()}.$ext")
-                val inputJson = GeoJson.encode(layers[inputIndex])
+                val inputJson = vectorSpinner?.let { GeoJson.encode(layers[inputIndex]) } ?: ""
                 val secondJson = secondVectorSpinner?.let { GeoJson.encode(layers[secondIndex]) } ?: ""
-                val inputLayer = layers[inputIndex]
+                val inputLayer = vectorSpinner?.let { layers[inputIndex] }
                 dialog.dismiss()
                 status.text = "$toolName running…"; showToolProgress("$toolName processing")
                 Thread {
@@ -4168,7 +4174,7 @@ class MainActivity : Activity() {
                                     }
                                     "vector" -> {
                                         val layer = GeoJson.parse(payload.getString("geojson"), "${toolName.replace(' ', '_')}_Output")
-                                        layer.crs = payload.optString("crs", inputLayer.crs)
+                                        layer.crs = payload.optString("crs", inputLayer?.crs ?: "EPSG:4326")
                                         pushUndo(); layers.add(layer); active = layers.lastIndex
                                         selectedLayer = -1; selectedFeature = -1
                                         render(); refresh()
