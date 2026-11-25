@@ -1076,9 +1076,13 @@ def convert_dataset(input_path, output_path, driver_name, layer_name="aGIS_Outpu
 
 def excel_conversion(input_file, output_path, sheet=0):
     import pandas as pd
+    extension = os.path.splitext(input_file)[1].lower()
+    if extension not in (".xlsx", ".xlsm"):
+        raise ValueError("Excel To Table currently supports .xlsx and .xlsm workbooks. Convert legacy .xls files to .xlsx first.")
     frame = pd.read_excel(input_file, sheet_name=sheet, engine="openpyxl")
     frame.to_csv(output_path, index=False, encoding="utf-8-sig")
-    return {"kind":"file","path":output_path,"rows":int(len(frame)),"columns":list(frame.columns),"format":"CSV"}
+    return {"kind":"file","path":output_path,"rows":int(len(frame)),
+            "columns":[str(column) for column in frame.columns],"format":"UTF-8 CSV"}
 
 
 def cad_conversion(input_file, output_path):
