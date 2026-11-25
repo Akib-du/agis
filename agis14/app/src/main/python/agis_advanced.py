@@ -767,35 +767,62 @@ def forest_feature_classification(geojson, target_field, predictor_fields):
 
 
 def _network_graph(network, cost_field="", crs="EPSG:4326"):
-    fs=_fc(network).get("features",[])
-    nodes={}; coords=[]; adjacency=[]
-    def node_index(x,y):
-        key=(round(float(x),7),round(float(y),7))
+    fs = _fc(network).get("features", [])
+    nodes = {}
+    coords = []
+    adjacency = []
+
+    def node_index(x, y):
+        key = (round(float(x), 7), round(float(y), 7))
         if key not in nodes:
-            nodes[key]=len(coords); coords.append((float(x),float(y))); adjacency.append([])
+            nodes[key] = len(coords)
+            coords.append((float(x), float(y)))
+            adjacency.append([])
         return nodes[key]
+
     for feature in fs:
-        geom=feature.get("geometry") or {}
-        kind=geom.get("type"); raw=geom.get("coordinates") or []
-        lines=[raw] if kind=="LineString" else raw if kind=="MultiLineString" else []
-        attrs=feature.get("properties") or {}
-        factor=float(attrs.get(cost_field,1)) if cost_field and attrs.get(cost_field) not in (None,"") else 1.0
+        geom = feature.get("geometry") or {}
+        kind = geom.get("type")
+        raw = geom.get("coordinates") or []
+        lines = [raw] if kind == "LineString" else raw if kind == "MultiLineString" else []
+        attrs = feature.get("properties") or {}
         for line in lines:
-            ids=[node_index(p[0],p[1]) for p in line]
+            if len(line) < 2:
+                continue
+            ids = [node_index(point[0], point[1]) for point in line]
+            segment_lengths = []
             for i in range(len(ids)-1):
-                a,b=ids[i],ids[i+1]
+                first = coords[ids[i]]
+                second = coords[ids[i+1]]
                 if str(crs).upper() in ("EPSG:4326", "OGC:CRS84"):
-                    lon1, lat1 = map(math.radians, coords[a])
-                    lon2, lat2 = map(math.radians, coords[b])
+                    lon1, lat1 = map(math.radians, first)
+                    lon2, lat2 = map(math.radians, second)
                     dlat, dlon = lat2-lat1, lon2-lon1
                     hav = math.sin(dlat/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin(dlon/2)**2
                     length = 6371008.8 * 2 * math.asin(min(1.0, math.sqrt(max(0.0, hav))))
                 else:
-                    length = math.hypot(coords[a][0]-coords[b][0], coords[a][1]-coords[b][1])
-                cost=length*factor
-                adjacency[a].append((b,cost)); adjacency[b].append((a,cost))
-    if not coords: raise ValueError("Network Analyst requires a LineString or MultiLineString layer.")
-    return coords,adjacency
+                    length = math.hypot(first[0]-second[0], first[1]-second[1])
+                segment_lengths.append(length)
+            total_length = sum(segment_lengths)
+            edge_impedance = None
+            if cost_field:
+                raw_cost = attrs.get(cost_field)
+                if raw_cost in (None, ""):
+                    raise ValueError("Network cost field is missing or empty: " + cost_field)
+                edge_impedance = float(raw_cost)
+                if edge_impedance < 0:
+                    raise ValueError("Network impedance values cannot be negative.")
+            for i, length in enumerate(segment_lengths):
+                if cost_field:
+                    cost = edge_impedance * length / max(total_length, 1e-12)
+                else:
+                    cost = length
+                first_node, second_node = ids[i], ids[i+1]
+                adjacency[first_node].append((second_node, cost))
+                adjacency[second_node].append((first_node, cost))
+    if not coords:
+        raise ValueError("Network Analyst requires a LineString or MultiLineString layer.")
+    return coords, adjacency
 
 
 def _snap(coords,xy):
