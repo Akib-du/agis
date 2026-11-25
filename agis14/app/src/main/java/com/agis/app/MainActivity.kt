@@ -4091,6 +4091,7 @@ class MainActivity : Activity() {
             "OD Cost Matrix" -> "cost_field=MINUTES"
             "Location-Allocation" -> "facilities=90.40,23.80|90.50,23.90; facility_count=1; cost_field=MINUTES"
             "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
+            "Stream Order" -> "stream_threshold=10"
             "IDW Interpolation" -> "method=IDW; cell_size=0.01; power=2; buffer=0.02"
             "Kriging Interpolation" -> "method=kriging; cell_size=0.01; range=1"
             "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=0.01; buffer=0.02"
@@ -4144,7 +4145,7 @@ class MainActivity : Activity() {
                     if (eq > 0) opts.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim())
                 }
                 if (toolName == "Define Projection" && !opts.has("crs")) opts.put("crs", "EPSG:4326")
-                if (toolName in setOf("IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation")) {
+                if (toolName in setOf("IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation") && !opts.has("crs")) {
                     opts.put("crs", layers[inputIndex].crs)
                 }
                 if (needsVector) opts.put("input_crs", layers[inputIndex].crs)
@@ -4246,7 +4247,7 @@ class MainActivity : Activity() {
     private fun startAdvancedFileTool(tool: String) {
         pendingAdvancedFileTool = tool
         val types = when (tool) {
-            "Excel To Table" -> arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel")
+            "Excel To Table" -> arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             "CAD Conversion" -> arrayOf("application/dxf", "application/octet-stream")
             else -> arrayOf("application/octet-stream")
         }
