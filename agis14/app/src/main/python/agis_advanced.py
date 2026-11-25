@@ -208,7 +208,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             if not flat_valid[seed]:
                 raise ValueError("Pour point falls on a NoData DEM cell.")
             reverse = [[] for _ in range(data.size)]
-            for index, target in enumerate(downstream):
+            for index, target in enumerate(downstream.ravel()):
                 if target >= 0:
                     reverse[int(target)].append(index)
             selected = np.zeros(data.size, dtype=np.uint8)
@@ -228,7 +228,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             # current cell. Each processed cell contributes itself + its upstream total.
             accumulation = np.zeros(data.size, dtype="float64")
             for index in topo:
-                target = downstream[index]
+                target = downstream.flat[index]
                 if target >= 0:
                     accumulation[target] += accumulation[index] + 1.0
             threshold = max(1.0, float(options.get("stream_threshold", 10)))
@@ -243,7 +243,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
                 if max_upstream_count[index] >= 2:
                     order += 1
                 stream_order[index] = order
-                target = downstream[index]
+                target = downstream.flat[index]
                 if target >= 0 and stream_mask[target]:
                     if order > max_upstream_order[target]:
                         max_upstream_order[target] = order
@@ -258,7 +258,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             # current cell. Each processed cell contributes itself + its upstream total.
             accumulation = np.zeros(data.size, dtype="float64")
             for index in topo:
-                target = downstream[index]
+                target = downstream.flat[index]
                 if target >= 0:
                     accumulation[target] += accumulation[index] + 1.0
             result = accumulation.reshape(data.shape).astype("float32")
