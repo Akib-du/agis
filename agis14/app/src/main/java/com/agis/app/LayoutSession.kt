@@ -8,7 +8,9 @@ object LayoutSession {
         private set
 
     fun set(vectorLayers: List<GisLayer>, rasterLayers: List<GisRasterLayer>) {
-        vectors = vectorLayers.toList()
-        rasters = rasterLayers.toList()
+        // Keep the workspace's live list references so layer additions/removals,
+        // visibility and symbology changes can flow into an open layout.
+        vectors = vectorLayers
+        rasters = rasterLayers
     }
 }
