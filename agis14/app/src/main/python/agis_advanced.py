@@ -850,78 +850,121 @@ def _path(prev,target):
 
 
 def network_analysis(network, points_geojson=None, tool="route", options=None):
-    options=options or {}
-    cost_field=str(options.get("cost_field",""))
-    coords,adj=_network_graph(network,cost_field,options.get("network_crs","EPSG:4326"))
-    tool=tool.lower()
-    if tool in ("route","shortest path"):
-        start=(float(options["start_x"]),float(options["start_y"]))
-        end=(float(options["end_x"]),float(options["end_y"]))
-        a,b=_snap(coords,start),_snap(coords,end)
-        dist,prev=_dijkstra(coords,adj,a); path=_path(prev,b)
-        if not path or not math.isfinite(dist[b]):raise ValueError("No connected route found between the selected locations.")
-        line=[list(coords[i]) for i in path]
-        return {"kind":"vector","geojson":_collection([_feature({"type":"LineString","coordinates":line},{"cost":dist[b],"network":"shortest path"})])}
-    if tool in ("closest facility","closest facility analysis"):
-        if not points_geojson:raise ValueError("Select a point facility layer.")
-        targets=_point_features(_fc(points_geojson))
-        start=(float(options["start_x"]),float(options["start_y"]))
-        a=_snap(coords,start);dist,prev=_dijkstra(coords,adj,a)
-        best=None
-        for x,y,props in targets:
-            node=_snap(coords,(x,y))
-            if best is None or dist[node]<best[0]:best=(dist[node],node,props)
-        if best is None or not math.isfinite(best[0]):raise ValueError("No reachable facility found.")
-        path=_path(prev,best[1])
-        return {"kind":"vector","geojson":_collection([_feature({"type":"LineString","coordinates":[list(coords[i]) for i in path]},
+    options = options or {}
+    cost_field = str(options.get("cost_field", ""))
+    coords, adjacency = _network_graph(network, cost_field, options.get("network_crs", "EPSG:4326"))
+    if len(coords) > 50000:
+        raise ValueError("Network analysis is limited to 50,000 junctions on mobile. Simplify the network first.")
+    tool = tool.lower()
+    if tool in ("route", "shortest path"):
+        start = (float(options["start_x"]), float(options["start_y"]))
+        end = (float(options["end_x"]), float(options["end_y"]))
+        origin, destination = _snap(coords, start), _snap(coords, end)
+        distances, previous = _dijkstra(coords, adjacency, origin)
+        path = _path(previous, destination)
+        if not path or not math.isfinite(distances[destination]):
+            raise ValueError("No connected route found between the selected locations.")
+        line = [list(coords[i]) for i in path]
+        return {"kind":"vector","geojson":_collection([_feature(
+            {"type":"LineString","coordinates":line},
+            {"cost":distances[destination],"network":"shortest path"})])}
+    if tool in ("closest facility", "closest facility analysis"):
+        if not points_geojson:
+            raise ValueError("Select a point facility layer.")
+        targets = _point_features(_fc(points_geojson))
+        start = (float(options["start_x"]), float(options["start_y"]))
+        origin = _snap(coords, start)
+        distances, previous = _dijkstra(coords, adjacency, origin)
+        best = None
+        for x, y, props in targets:
+            node = _snap(coords, (x, y))
+            if best is None or distances[node] < best[0]:
+                best = (distances[node], node, props)
+        if best is None or not math.isfinite(best[0]):
+            raise ValueError("No reachable facility found.")
+        path = _path(previous, best[1])
+        return {"kind":"vector","geojson":_collection([_feature(
+            {"type":"LineString","coordinates":[list(coords[i]) for i in path]},
             {"cost":best[0],"facility":json.dumps(best[2])})])}
-    if tool in ("service area","service area analysis"):
-        start=(float(options["start_x"]),float(options["start_y"]))
-        limit=float(options.get("max_cost",1000))
-        a=_snap(coords,start);dist,prev=_dijkstra(coords,adj,a)
-        features=[]
-        for u,edges in enumerate(adj):
-            for v,cost in edges:
-                if u<v and dist[u]<=limit and dist[v]<=limit:
-                    features.append(_feature({"type":"LineString","coordinates":[list(coords[u]),list(coords[v])]},
-                                             {"from_cost":dist[u],"to_cost":dist[v]}))
-        return {"kind":"vector","geojson":_collection(features),"summary":{"reachable_nodes":sum(math.isfinite(d) and d<=limit for d in dist)}}
-    if tool in ("od cost matrix","od matrix"):
-        pts=_point_features(_fc(points_geojson or network))
-        rows=[]
-        for i,(x,y,_) in enumerate(pts):
-            source=_snap(coords,(x,y));dist,_=_dijkstra(coords,adj,source)
-            for j,(xx,yy,_) in enumerate(pts):
-                target=_snap(coords,(xx,yy))
-                rows.append({"origin_id":i+1,"destination_id":j+1,"network_cost":dist[target] if math.isfinite(dist[target]) else None})
+    if tool in ("service area", "service area analysis"):
+        start = (float(options["start_x"]), float(options["start_y"]))
+        limit = float(options.get("max_cost", 1000))
+        if limit < 0:
+            raise ValueError("Service-area cost threshold cannot be negative.")
+        origin = _snap(coords, start)
+        distances, _ = _dijkstra(coords, adjacency, origin)
+        features = []
+        for u, edges in enumerate(adjacency):
+            for v, _ in edges:
+                if u < v and distances[u] <= limit and distances[v] <= limit:
+                    features.append(_feature(
+                        {"type":"LineString","coordinates":[list(coords[u]),list(coords[v])]},
+                        {"from_cost":distances[u],"to_cost":distances[v]}))
+        return {"kind":"vector","geojson":_collection(features),
+                "summary":{"reachable_nodes":sum(math.isfinite(d) and d<=limit for d in distances)}}
+    if tool in ("od cost matrix", "od matrix"):
+        points = _point_features(_fc(points_geojson or network))
+        if len(points) > 100:
+            raise ValueError("OD Cost Matrix is limited to 100 points per run on mobile.")
+        point_nodes = [_snap(coords, (x, y)) for x, y, _ in points]
+        rows = []
+        for i, source_node in enumerate(point_nodes):
+            distances, _ = _dijkstra(coords, adjacency, source_node)
+            for j, destination_node in enumerate(point_nodes):
+                value = distances[destination_node]
+                rows.append({"origin_id":i+1,"destination_id":j+1,
+                             "network_cost":value if math.isfinite(value) else None})
         return {"kind":"table","title":"OD Cost Matrix","rows":rows}
-    if tool in ("location-allocation","location allocation"):
-        if not points_geojson:raise ValueError("Select a demand point layer.")
-        demands=_point_features(_fc(points_geojson))
-        facility_text=str(options.get("facilities",""))
-        facilities=[]
+    if tool in ("location-allocation", "location allocation"):
+        if not points_geojson:
+            raise ValueError("Select a demand point layer.")
+        demands = _point_features(_fc(points_geojson))
+        if len(demands) > 250:
+            raise ValueError("Location-Allocation is limited to 250 demand points per run on mobile.")
+        facility_text = str(options.get("facilities", ""))
+        facilities = []
         for item in facility_text.split("|"):
-            if not item.strip():continue
-            xy=[float(v.strip()) for v in item.split(",")]
-            if len(xy)==2:facilities.append((xy[0],xy[1]))
-        if not facilities:raise ValueError("Enter facility coordinates as x,y;x,y in the parameters.")
-        p=max(1,min(len(facilities),int(options.get("facility_count",1))))
-        selected=[];remaining=list(range(len(demands)))
-        while len(selected)<p and remaining:
-            best=None
-            for fi,facility in enumerate(facilities):
-                if fi in selected:continue
-                node=_snap(coords,facility);dist,_=_dijkstra(coords,adj,node)
-                total=sum(min(_shortest_cost(coords,adj,demands[d][:2],facilities[s]) for s in selected+[fi]) for d in remaining)
-                if best is None or total<best[0]:best=(total,fi)
-            if best is None:break
+            if not item.strip():
+                continue
+            xy = [float(v.strip()) for v in item.split(",")]
+            if len(xy) == 2:
+                facilities.append((xy[0], xy[1]))
+        if not facilities:
+            raise ValueError("Enter facility coordinates as x,y|x,y in the parameters.")
+        if len(facilities) > 100:
+            raise ValueError("Location-Allocation is limited to 100 candidate facilities on mobile.")
+        facility_nodes = [_snap(coords, facility) for facility in facilities]
+        demand_nodes = [_snap(coords, demand[:2]) for demand in demands]
+        facility_distances = []
+        for node in facility_nodes:
+            distances, _ = _dijkstra(coords, adjacency, node)
+            facility_distances.append(distances)
+        facility_count = max(1, min(len(facilities), int(options.get("facility_count", 1))))
+        selected = []
+        remaining = list(range(len(demands)))
+        while len(selected) < facility_count and remaining:
+            best = None
+            for candidate in range(len(facilities)):
+                if candidate in selected:
+                    continue
+                chosen = selected + [candidate]
+                total = 0.0
+                for demand_index in remaining:
+                    demand_node = demand_nodes[demand_index]
+                    total += min(facility_distances[j][demand_node] for j in chosen)
+                if best is None or total < best[0]:
+                    best = (total, candidate)
+            if best is None:
+                break
             selected.append(best[1])
-        rows=[]
-        for i,(x,y,props) in enumerate(demands):
-            choices=[(_shortest_cost(coords,adj,(x,y),facilities[j]),j) for j in selected]
-            cost,j=min(choices)
-            rows.append({"demand_id":i+1,"allocated_facility":j+1,"network_cost":cost})
-        return {"kind":"table","title":"Location Allocation","rows":rows}
+        rows = []
+        for index, (_, _, props) in enumerate(demands):
+            costs = [(facility_distances[j][demand_nodes[index]], j) for j in selected]
+            cost, chosen = min(costs)
+            rows.append({"demand_id":index+1,"allocated_facility":chosen+1,
+                         "network_cost":cost if math.isfinite(cost) else None})
+        return {"kind":"table","title":"Location Allocation","rows":rows,
+                "selected_facilities":[j+1 for j in selected]}
     raise ValueError("Unknown Network Analyst tool.")
 
 
