@@ -157,6 +157,8 @@ object GeoJson {
 
 
 /** A georeferenced image preview displayed as a MapLibre image/raster overlay. */
+data class GisRasterClassBreak(var minimum: Double, var maximum: Double, var label: String, var color: String)
+
 data class GisRasterLayer(
     val id: String = UUID.randomUUID().toString(),
     var name: String,
@@ -182,5 +184,7 @@ data class GisRasterLayer(
     /** Camera zoom at which the initial full-extent preview was fitted. */
     var baseDisplayZoom: Double = Double.NaN,
     var isRenderingHigherResolution: Boolean = false,
-    var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
+    var customColorRamp: List<String> = listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),
+    var classBreaks: List<GisRasterClassBreak> = emptyList(),
+    var classifiedLegend: Boolean = true
 )

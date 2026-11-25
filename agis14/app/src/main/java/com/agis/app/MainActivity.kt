@@ -659,7 +659,7 @@ class MainActivity : Activity() {
         val camera = map?.cameraPosition
         val target = camera?.target ?: LatLng(23.81, 90.41)
         syncLayerOrder()
-        return GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0, layerOrder)
+        return GisProject.encode(layers, active, target.longitude, target.latitude, camera?.zoom ?: 6.0, layerOrder, rasters)
     }
 
     private fun pushUndo() {
@@ -671,6 +671,7 @@ class MainActivity : Activity() {
     private fun restoreProjectSnapshot(snapshot: String) {
         val loaded = GisProject.decode(snapshot)
         layers.clear(); layers.addAll(loaded.layers)
+        rasters.clear(); rasters.addAll(loaded.rasters)
         layerOrder.clear(); layerOrder.addAll(loaded.layerOrder); syncLayerOrder()
         active = loaded.activeLayer
         selectedLayer = -1; selectedFeature = -1
@@ -1141,6 +1142,7 @@ class MainActivity : Activity() {
     private fun openData() {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/geo+json", "application/json", "application/vnd.google-earth.kml+xml", "application/geopackage+sqlite3", "image/tiff", "application/zip", "application/octet-stream"))
         }, openCode)
     }
@@ -1311,11 +1313,11 @@ class MainActivity : Activity() {
                         ?: throw IllegalStateException("Could not read the selected project file")
                     val loaded = input.bufferedReader(Charsets.UTF_8).use { GisProject.decode(it.readText()) }
                     layers.clear(); layers.addAll(loaded.layers); active = loaded.activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
-                    rasters.clear(); layerOrder.clear(); layerOrder.addAll(loaded.layerOrder); syncLayerOrder(); currentProjectUri = uri
+                    rasters.clear(); rasters.addAll(loaded.rasters); layerOrder.clear(); layerOrder.addAll(loaded.layerOrder); syncLayerOrder(); currentProjectUri = uri
                     undoHistory.clear(); redoHistory.clear()
                     render(); refresh()
                     map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loaded.latitude, loaded.longitude), loaded.zoom))
-                    status.text = "Project opened • ${layers.size} vector layers (raster previews are not yet stored in .agis projects)"
+                    status.text = "Project opened • ${layers.size} vector and ${rasters.size} raster layers"
                 }
                 saveCode -> { contentResolver.openOutputStream(uri)!!.use { it.write(GeoJson.encode(layers[active]).toByteArray()) }; status.text = "GeoJSON exported" }
                 webMapSaveCode -> { val source = pendingWebMapFile ?: error("Web map HTML output is missing"); contentResolver.openOutputStream(uri)!!.use { output -> source.inputStream().use { it.copyTo(output) } }; status.text = "Web map HTML exported: ${displayName(uri)}"; pendingWebMapFile = null }
@@ -3071,7 +3073,7 @@ class MainActivity : Activity() {
                     GdalEngine.renderRaster(
                         raster.sourcePath, output.absolutePath, raster.band, raster.renderer,
                         raster.colorRamp, raster.reverseRamp, raster.customColorRamp, raster.classCount,
-                        targetDimension, raster.redBand, raster.greenBand, raster.blueBand
+                        targetDimension, raster.redBand, raster.greenBand, raster.blueBand, raster.classBreaks
                     )
                     runOnUiThread {
                         raster.isRenderingHigherResolution = false
@@ -3779,30 +3781,42 @@ class MainActivity : Activity() {
         val dialogText = 0xff243342.toInt()
         val dialogMuted = 0xff526575.toInt()
         fun heading(text: String) {
-            panel.addView(TextView(this).apply { this.text=text; textSize=12f; setTextColor(dialogMuted); setTypeface(null,1); setPadding(0,dp(8),0,dp(3)) })
+            panel.addView(TextView(this).apply {
+                this.text = text; textSize = 12f; setTextColor(dialogMuted); setTypeface(null, 1)
+                setPadding(0, dp(8), 0, dp(3))
+            })
         }
-        fun spinner(label:String, values:List<String>, selected:Int):Spinner {
+        fun spinner(label: String, values: List<String>, selected: Int): Spinner {
             heading(label)
-            val adapter=object: ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
-                override fun getView(position:Int, convertView:View?, parent:android.view.ViewGroup):View {
-                    return (super.getView(position,convertView,parent) as TextView).apply { setTextColor(dialogText); textSize=14f; setPadding(dp(8),dp(6),dp(8),dp(6)) }
+            val adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                    return (super.getView(position, convertView, parent) as TextView).apply {
+                        setTextColor(dialogText); textSize = 14f; setPadding(dp(8), dp(6), dp(8), dp(6))
+                    }
                 }
-                override fun getDropDownView(position:Int, convertView:View?, parent:android.view.ViewGroup):View {
-                    return (super.getDropDownView(position,convertView,parent) as TextView).apply { setTextColor(dialogText); textSize=14f; setBackgroundColor(Color.WHITE); setPadding(dp(12),dp(10),dp(12),dp(10)) }
+                override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                    return (super.getDropDownView(position, convertView, parent) as TextView).apply {
+                        setTextColor(dialogText); textSize = 14f; setBackgroundColor(Color.WHITE)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    }
                 }
             }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            return Spinner(this).apply { this.adapter=adapter; setSelection(selected.coerceIn(values.indices)) }
-                .also { panel.addView(it,LinearLayout.LayoutParams(-1,dp(44))) }
+            return Spinner(this).apply { adapter = adapter; setSelection(selected.coerceIn(values.indices)) }
+                .also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(44))) }
         }
-        val bandCount=runCatching { GdalEngine.inspect(raster.sourcePath).lineSequence().firstOrNull{it.startsWith("Bands:")}?.substringAfter(":")?.trim()?.toInt()?:1 }.getOrDefault(1).coerceAtLeast(1)
+
+        val bandCount = runCatching {
+            GdalEngine.inspect(raster.sourcePath).lineSequence()
+                .firstOrNull { it.startsWith("Bands:") }?.substringAfter(":")?.trim()?.toInt() ?: 1
+        }.getOrDefault(1).coerceAtLeast(1)
         val hasRgbBands = bandCount >= 3
         val rendererOptions = if (hasRgbBands)
-            listOf("Multiband RGB (automatic)","Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)")
-        else listOf("Singleband pseudocolor","Singleband grayscale","Classify (Equal Interval)")
+            listOf("Multiband RGB (automatic)", "Singleband pseudocolor", "Singleband grayscale", "Classify (Equal Interval)")
+        else listOf("Singleband pseudocolor", "Singleband grayscale", "Classify (Equal Interval)")
         val rendererSelection = if (hasRgbBands) raster.renderer.coerceIn(0, 3) else (raster.renderer - 1).coerceIn(0, 2)
-        val renderer=spinner("RENDERER",rendererOptions,rendererSelection)
-        val band=spinner("BAND",(1..bandCount).map{"Band $it"},raster.band-1)
-        val channelOptions = (1..bandCount.coerceAtLeast(1)).map { "Band $it" }
+        val renderer = spinner("RENDERER", rendererOptions, rendererSelection)
+        val band = spinner("BAND", (1..bandCount).map { "Band $it" }, raster.band - 1)
+        val channelOptions = (1..bandCount).map { "Band $it" }
         val redChannel = spinner("RED CHANNEL", channelOptions, raster.redBand - 1)
         val greenChannel = spinner("GREEN CHANNEL", channelOptions, raster.greenBand - 1)
         val blueChannel = spinner("BLUE CHANNEL", channelOptions, raster.blueBand - 1)
@@ -3810,13 +3824,24 @@ class MainActivity : Activity() {
             val show = hasRgbBands && renderer.selectedItemPosition == 0
             listOf(redChannel, greenChannel, blueChannel).forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
         }
-        renderer.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateRgbControls() }
+
+        val classCounts = listOf(3, 5, 7, 9, 12)
+        val classes = spinner("CLASSES", classCounts.map { it.toString() },
+            classCounts.indexOf(raster.classCount).let { if (it < 0) 1 else it })
+        heading("LEGEND DISPLAY")
+        val classMode = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val classifyOnly = RadioButton(this).apply {
+            id = View.generateViewId(); text = "Classify • numbers only"; textSize = 11f; setTextColor(dialogText)
         }
-        updateRgbControls()
-        val classes=spinner("CLASSES", listOf("3","5","7","9","12"), listOf(3,5,7,9,12).indexOf(raster.classCount).let { if(it < 0) 1 else it })
-        val ramps=listOf("Gray","Viridis","Terrain","Spectral","Plasma","Jet","Custom…")
+        val classified = RadioButton(this).apply {
+            id = View.generateViewId(); text = "Classified • ranges + labels"; textSize = 11f; setTextColor(dialogText)
+        }
+        classMode.addView(classifyOnly, RadioGroup.LayoutParams(0, -2, 1f))
+        classMode.addView(classified, RadioGroup.LayoutParams(0, -2, 1f))
+        classMode.check(if (raster.classifiedLegend) classified.id else classifyOnly.id)
+        panel.addView(classMode, LinearLayout.LayoutParams(-1, -2))
+
+        val ramps = listOf("Gray", "Viridis", "Terrain", "Spectral", "Plasma", "Jet", "Custom…")
         val predefinedRasterRamps = listOf(
             listOf("#000000", "#FFFFFF"),
             listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"),
@@ -3828,103 +3853,238 @@ class MainActivity : Activity() {
         var customRasterRampColors = raster.customColorRamp.toList()
         fun rasterColors(position: Int): List<String> =
             if (position == 6) customRasterRampColors else predefinedRasterRamps[position]
-        val ramp=spinner("COLOR SCHEME",ramps,raster.colorRamp)
-        val reverse=CheckBox(this).apply{text="Reverse color ramp";isChecked=raster.reverseRamp;setTextColor(0xff243342.toInt())}
-        val rasterRampPreview=addPalettePreview(panel, rasterColors(raster.colorRamp.coerceIn(ramps.indices)).let { if(reverse.isChecked) it.reversed() else it })
-        val classBreaksPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(3), dp(4), dp(3)) }
+        fun classColor(index: Int, count: Int, palette: List<String>, reversed: Boolean): String {
+            val colors = if (reversed) palette.reversed() else palette
+            val colorIndex = (index.toFloat() / (count - 1).coerceAtLeast(1) * (colors.size - 1))
+                .toInt().coerceIn(colors.indices)
+            return colors[colorIndex]
+        }
+        val ramp = spinner("COLOR SCHEME", ramps, raster.colorRamp)
+        val reverse = CheckBox(this).apply {
+            text = "Reverse color ramp"; isChecked = raster.reverseRamp; setTextColor(dialogText)
+        }
+        val rasterRampPreview = addPalettePreview(panel,
+            rasterColors(raster.colorRamp.coerceIn(ramps.indices)).let { if (reverse.isChecked) it.reversed() else it })
+        panel.addView(reverse)
+        val classBreaksPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(5), dp(4), dp(5))
+        }
         panel.addView(classBreaksPanel, LinearLayout.LayoutParams(-1, -2))
-        fun updateClassBreakPreview() {
-            classBreaksPanel.removeAllViews()
-            if (!raster.rasterMin.isFinite() || !raster.rasterMax.isFinite()) {
-                classBreaksPanel.addView(TextView(this).apply { text = "Class ranges will appear after raster statistics are available."; textSize = 10f; setTextColor(dialogText) })
-                return
+        val minimumFields = mutableListOf<EditText>()
+        val maximumFields = mutableListOf<EditText>()
+        val labelFields = mutableListOf<EditText>()
+
+        fun numericEdit(value: Double, hintText: String): EditText = EditText(this).apply {
+            setText(String.format(Locale.US, "%.6f", value)); hint = hintText
+            textSize = 10f; setTextColor(dialogText); setHintTextColor(dialogMuted); setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        fun defaultBreaks(count: Int): List<GisRasterClassBreak> {
+            val minimum = raster.rasterMin.takeIf { it.isFinite() } ?: 0.0
+            val maximum = raster.rasterMax.takeIf { it.isFinite() && it > minimum } ?: (minimum + 1.0)
+            val span = maximum - minimum
+            val palette = rasterColors(ramp.selectedItemPosition)
+            return (0 until count).map { index ->
+                val low = minimum + span * index / count
+                val high = if (index == count - 1) maximum else minimum + span * (index + 1) / count
+                GisRasterClassBreak(low, high, "Class ${index + 1}",
+                    classColor(index, count, palette, reverse.isChecked))
             }
-            val count = classes.selectedItem.toString().toIntOrNull() ?: 5
-            val colors = rasterColors(ramp.selectedItemPosition)
-            val span = raster.rasterMax - raster.rasterMin
-            for (i in 0 until count) {
-                val lo = raster.rasterMin + span * i / count
-                val hi = if (i == count - 1) raster.rasterMax else raster.rasterMin + span * (i + 1) / count
-                val displayColors = if (reverse.isChecked) colors.reversed() else colors
-                val color = displayColors[(i.toFloat() / (count - 1).coerceAtLeast(1) * (displayColors.size - 1)).toInt().coerceIn(displayColors.indices)]
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
-                row.addView(View(this).apply { setBackgroundColor(Color.parseColor(color)) }, LinearLayout.LayoutParams(dp(22), dp(18)))
-                row.addView(TextView(this).apply { text = String.format(Locale.US, "%.6f – %.6f", lo, hi); textSize = 10f; setTextColor(dialogText); setPadding(dp(8), 0, 0, 0) })
-                classBreaksPanel.addView(row)
+        }
+        val initialCount = classes.selectedItem?.toString()?.toIntOrNull() ?: 5
+        var workingBreaks: List<GisRasterClassBreak> =
+            if (raster.classBreaks.size == initialCount) raster.classBreaks.toList() else defaultBreaks(initialCount)
+
+        fun updateClassBreakPreview(reset: Boolean = false) {
+            val classRenderer = if (hasRgbBands) renderer.selectedItemPosition == 3 else renderer.selectedItemPosition == 2
+            val count = classes.selectedItem?.toString()?.toIntOrNull() ?: 5
+            classes.visibility = if (classRenderer) View.VISIBLE else View.GONE
+            classMode.visibility = if (classRenderer) View.VISIBLE else View.GONE
+            classBreaksPanel.visibility = if (classRenderer) View.VISIBLE else View.GONE
+            if (!classRenderer) return
+            if (reset || workingBreaks.size != count) workingBreaks = defaultBreaks(count)
+            val palette = rasterColors(ramp.selectedItemPosition)
+            workingBreaks = workingBreaks.mapIndexed { index, item ->
+                item.copy(color = classColor(index, count, palette, reverse.isChecked))
+            }
+            classBreaksPanel.removeAllViews()
+            minimumFields.clear(); maximumFields.clear(); labelFields.clear()
+
+            if (classifyOnly.isChecked) {
+                workingBreaks.forEachIndexed { index, item ->
+                    classBreaksPanel.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(3), 0, dp(3))
+                        addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(item.color)) },
+                            LinearLayout.LayoutParams(dp(20), dp(18)))
+                        addView(TextView(this@MainActivity).apply {
+                            text = "Class ${index + 1}"; textSize = 11f; setTextColor(dialogText)
+                            setPadding(dp(8), 0, 0, 0)
+                        }, LinearLayout.LayoutParams(0, -2, 1f))
+                    }, LinearLayout.LayoutParams(-1, dp(26)))
+                }
+            } else {
+                classBreaksPanel.addView(TextView(this).apply {
+                    text = "Edit class minimum, maximum and label. Keep ranges continuous and ordered."
+                    textSize = 10f; setTextColor(dialogMuted); setPadding(0, 0, 0, dp(4))
+                })
+                workingBreaks.forEachIndexed { index, item ->
+                    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    row.addView(TextView(this).apply {
+                        text = (index + 1).toString(); textSize = 11f; setTextColor(dialogText); gravity = Gravity.CENTER
+                    }, LinearLayout.LayoutParams(dp(22), dp(42)))
+                    row.addView(View(this).apply { setBackgroundColor(Color.parseColor(item.color)) },
+                        LinearLayout.LayoutParams(dp(12), dp(16)).apply { setMargins(0, 0, dp(4), 0) })
+                    val low = numericEdit(item.minimum, "Min")
+                    val high = numericEdit(item.maximum, "Max")
+                    val label = EditText(this).apply {
+                        setText(item.label); hint = "Label"; textSize = 10f
+                        setTextColor(dialogText); setHintTextColor(dialogMuted); setSingleLine(true)
+                        setPadding(dp(4), 0, dp(4), 0)
+                    }
+                    minimumFields.add(low); maximumFields.add(high); labelFields.add(label)
+                    row.addView(low, LinearLayout.LayoutParams(0, dp(42), 0.9f))
+                    row.addView(high, LinearLayout.LayoutParams(0, dp(42), 0.9f))
+                    row.addView(label, LinearLayout.LayoutParams(0, dp(42), 1.25f))
+                    classBreaksPanel.addView(row, LinearLayout.LayoutParams(-1, dp(42)))
+                }
+            }
+        }
+
+        renderer.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateRgbControls(); updateClassBreakPreview()
             }
         }
         classes.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateClassBreakPreview() }
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateClassBreakPreview(true)
+            }
         }
+        classMode.setOnCheckedChangeListener { _, _ -> updateClassBreakPreview() }
         fun updateRasterRampPreview(position: Int) {
             rasterRampPreview.removeAllViews()
-            val displayColors = rasterColors(position).let { if(reverse.isChecked) it.reversed() else it }
+            val displayColors = rasterColors(position).let { if (reverse.isChecked) it.reversed() else it }
             displayColors.forEach { color ->
                 rasterRampPreview.addView(View(this@MainActivity).apply { setBackgroundColor(Color.parseColor(color)) },
                     LinearLayout.LayoutParams(0, dp(22), 1f))
             }
         }
-        ramp.onItemSelectedListener=object : android.widget.AdapterView.OnItemSelectedListener {
+        ramp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateRasterRampPreview(position)
-                updateClassBreakPreview()
-                if (position == 6 || position != raster.colorRamp) {
-                    if (hasRgbBands && renderer.selectedItemPosition == 0) renderer.setSelection(1)
-                }
+                updateRasterRampPreview(position); updateClassBreakPreview()
+                if ((position == 6 || position != raster.colorRamp) && hasRgbBands && renderer.selectedItemPosition == 0)
+                    renderer.setSelection(1)
             }
         }
         panel.addView(smallButton("Customize color ramp…") {
             showCustomRampEditor(customRasterRampColors) { edited ->
-                customRasterRampColors = edited
-                ramp.setSelection(6)
-                updateRasterRampPreview(6)
-                renderer.setSelection(if (hasRgbBands) 1 else 0)
+                customRasterRampColors = edited; ramp.setSelection(6)
+                updateRasterRampPreview(6); updateClassBreakPreview()
+                if (hasRgbBands && renderer.selectedItemPosition == 0) renderer.setSelection(1)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
-        panel.addView(reverse)
         reverse.setOnCheckedChangeListener { _, _ ->
-            updateRasterRampPreview(ramp.selectedItemPosition)
-            updateClassBreakPreview()
+            updateRasterRampPreview(ramp.selectedItemPosition); updateClassBreakPreview()
         }
-        val dialog=AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
-            .setView(ScrollView(this).apply{addView(panel)}).setNegativeButton("Cancel",null)
-            .setNeutralButton("Reset",null).setPositiveButton("Apply",null).create()
+        updateRgbControls()
+        updateClassBreakPreview()
+
+        val dialog = AlertDialog.Builder(this).setTitle("Raster Symbology • ${raster.name}")
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Cancel", null)
+            .setNeutralButton("Reset", null).setPositiveButton("Apply", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val newRenderer=if (hasRgbBands) renderer.selectedItemPosition else renderer.selectedItemPosition + 1
-                val newBand=band.selectedItemPosition+1
-                val newRamp=ramp.selectedItemPosition; val newReverse=reverse.isChecked
-                val newClassCount=classes.selectedItem.toString().toIntOrNull() ?: 5
+                val newRenderer = if (hasRgbBands) renderer.selectedItemPosition else renderer.selectedItemPosition + 1
+                val newBand = band.selectedItemPosition + 1
+                val newRamp = ramp.selectedItemPosition
+                val newReverse = reverse.isChecked
+                val newClassCount = classes.selectedItem.toString().toIntOrNull() ?: 5
                 val newRedBand = (redChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
                 val newGreenBand = (greenChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
                 val newBlueBand = (blueChannel.selectedItemPosition + 1).coerceIn(1, bandCount)
-                dialog.dismiss(); status.text="Applying raster symbology…"
+                var finalBreaks = workingBreaks
+
+                if (newRenderer == 3 && classified.isChecked) {
+                    val edited = workingBreaks.mapIndexed { index, item ->
+                        val low = minimumFields.getOrNull(index)?.text?.toString()?.trim()?.toDoubleOrNull()
+                        val high = maximumFields.getOrNull(index)?.text?.toString()?.trim()?.toDoubleOrNull()
+                        val label = labelFields.getOrNull(index)?.text?.toString()?.trim()
+                        if (low == null || high == null || !low.isFinite() || !high.isFinite() ||
+                            high <= low || label.isNullOrBlank()) {
+                            message("Invalid Class ${index + 1}. Enter valid minimum, maximum and a non-empty label.")
+                            return@setOnClickListener
+                        }
+                        item.copy(minimum = low, maximum = high, label = label)
+                    }
+                    for (index in 1 until edited.size) {
+                        val previous = edited[index - 1]
+                        val current = edited[index]
+                        val tolerance = maxOf(1e-9,
+                            maxOf(kotlin.math.abs(previous.maximum), kotlin.math.abs(current.minimum)) * 1e-9)
+                        if (kotlin.math.abs(previous.maximum - current.minimum) > tolerance) {
+                            message("Class ranges must be continuous and ordered. Check Class ${index} maximum and Class ${index + 1} minimum.")
+                            return@setOnClickListener
+                        }
+                    }
+                    if ((raster.rasterMin.isFinite() && edited.first().minimum > raster.rasterMin) ||
+                        (raster.rasterMax.isFinite() && edited.last().maximum < raster.rasterMax)) {
+                        message("The first and last class must cover the raster minimum and maximum.")
+                        return@setOnClickListener
+                    }
+                    finalBreaks = edited
+                }
+
+                dialog.dismiss()
+                status.text = "Applying raster symbology…"
                 showToolProgress("Applying raster symbology")
                 Thread {
                     try {
-                        val styledPreview = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
-                        val renderInfo = JSONObject(GdalEngine.renderRaster(raster.sourcePath,styledPreview.absolutePath,newBand,newRenderer,newRamp,newReverse, if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount, raster.renderMaxDimension, newRedBand, newGreenBand, newBlueBand))
-                        check(styledPreview.exists() && styledPreview.length() > 0L) { "GDAL did not create the styled raster preview." }
-                        val oldPreview = raster.pngPath
-                        raster.pngPath=styledPreview.absolutePath
-                        raster.renderer=newRenderer; raster.band=newBand; raster.redBand=newRedBand; raster.greenBand=newGreenBand; raster.blueBand=newBlueBand; raster.colorRamp=newRamp; raster.classCount=newClassCount; raster.reverseRamp=newReverse; raster.customColorRamp=customRasterRampColors
+                        val output = File(cacheDir, "agis_" + raster.id + "_style_" + System.currentTimeMillis() + ".png")
+                        val renderBreaks = if (newRenderer == 3) finalBreaks else emptyList()
+                        val renderInfo = JSONObject(GdalEngine.renderRaster(
+                            raster.sourcePath, output.absolutePath, newBand, newRenderer, newRamp, newReverse,
+                            if (newRamp == 6) customRasterRampColors else emptyList(), newClassCount,
+                            raster.renderMaxDimension, newRedBand, newGreenBand, newBlueBand, renderBreaks
+                        ))
+                        check(output.exists() && output.length() > 0L) { "GDAL did not create the styled raster preview." }
+                        val previousPreview = raster.pngPath
+                        raster.pngPath = output.absolutePath
+                        raster.renderer = newRenderer; raster.band = newBand; raster.redBand = newRedBand
+                        raster.greenBand = newGreenBand; raster.blueBand = newBlueBand
+                        raster.colorRamp = newRamp; raster.classCount = newClassCount; raster.reverseRamp = newReverse
+                        raster.customColorRamp = customRasterRampColors
+                        raster.classBreaks = if (newRenderer == 3) finalBreaks else emptyList()
+                        raster.classifiedLegend = classified.isChecked
                         runOnUiThread {
-                            render()
-                            refresh()
-                            status.text="${raster.name} • ${listOf("RGB $newRedBand-$newGreenBand-$newBlueBand","Singleband pseudocolor","Singleband grayscale","Classified equal interval")[newRenderer]} • ${ramps[newRamp]}"
+                            render(); refresh()
+                            status.text = "${raster.name} • ${listOf("RGB $newRedBand-$newGreenBand-$newBlueBand", "Singleband pseudocolor", "Singleband grayscale", "Classified equal interval")[newRenderer]} • ${ramps[newRamp]}"
                             hideToolProgress()
                             if (renderInfo.optInt("width") <= 0) message("Symbology generated, but GDAL returned unusual preview dimensions.")
-                            if (oldPreview.startsWith(cacheDir.absolutePath) && oldPreview != styledPreview.absolutePath) File(oldPreview).delete()
+                            if (previousPreview.startsWith(cacheDir.absolutePath) && previousPreview != output.absolutePath)
+                                File(previousPreview).delete()
                         }
-                    } catch(e:Exception){runOnUiThread{hideToolProgress();message("Could not apply raster symbology:\n${e.message}")}}
+                    } catch (e: Exception) {
+                        runOnUiThread { hideToolProgress(); message("Could not apply raster symbology:\n${e.message}") }
+                    }
                 }.start()
             }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { renderer.setSelection(if (hasRgbBands) 0 else 1);band.setSelection(0);redChannel.setSelection(0);greenChannel.setSelection(minOf(1, channelOptions.lastIndex));blueChannel.setSelection(minOf(2, channelOptions.lastIndex));ramp.setSelection(0);reverse.isChecked=false }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                renderer.setSelection(if (hasRgbBands) 0 else 1)
+                band.setSelection(0); redChannel.setSelection(0)
+                greenChannel.setSelection(minOf(1, channelOptions.lastIndex))
+                blueChannel.setSelection(minOf(2, channelOptions.lastIndex))
+                ramp.setSelection(0); reverse.isChecked = false
+                classMode.check(classifyOnly.id)
+                workingBreaks = defaultBreaks(classes.selectedItem.toString().toIntOrNull() ?: 5)
+                updateClassBreakPreview()
+            }
         }
-        updateClassBreakPreview()
-        dialog.show()
     }
 
     private fun runRasterToolDirect(toolName: String) {

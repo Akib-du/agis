@@ -169,14 +169,16 @@ Java_com_agis_app_GdalEngine_nativeDrivers(JNIEnv* env, jobject) {
 }
 
 struct AgisRampStop { double p; int r; int g; int b; };
+struct AgisClassBreak { double minimum; double maximum; int r; int g; int b; };
 
 // Render a GDAL-readable raster to a compact RGBA PNG for MapLibre ImageSource.
 // Returns JSON with a WGS84 corner quad and output dimensions.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount, jint jmaxDimension, jint jredBand, jint jgreenBand, jint jblueBand) {
+Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jpath, jstring joutPath, jint jband, jint jrenderer, jint jramp, jboolean jreverse, jstring jcustomColors, jint jclassCount, jint jmaxDimension, jint jredBand, jint jgreenBand, jint jblueBand, jstring jclassBreaks) {
     const std::string path = jstringValue(env, jpath);
     const std::string outPath = jstringValue(env, joutPath);
     const std::string customColorText = jstringValue(env, jcustomColors);
+    const std::string classBreakText = jstringValue(env, jclassBreaks);
     int rendererMode = static_cast<int>(jrenderer);
     const int selectedBand = static_cast<int>(jband), rampId = static_cast<int>(jramp);
     const bool reverseRamp = (jreverse == JNI_TRUE);
@@ -274,6 +276,26 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         }
     }
 
+    std::vector<AgisClassBreak> explicitBreaks;
+    {
+        std::stringstream rows(classBreakText);
+        std::string row;
+        while (std::getline(rows, row, ';')) {
+            std::stringstream fields(row);
+            std::string loText, hiText, colorText;
+            if (!std::getline(fields, loText, ':') || !std::getline(fields, hiText, ':') ||
+                !std::getline(fields, colorText, ':') || colorText.size() != 6) continue;
+            try {
+                const double lo = std::stod(loText), hi = std::stod(hiText);
+                const int rgb = std::stoi(colorText, nullptr, 16);
+                if (std::isfinite(lo) && std::isfinite(hi) && hi > lo)
+                    explicitBreaks.push_back({lo, hi, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255});
+            } catch (...) { /* Ignore malformed class rows; equal-interval fallback remains available. */ }
+        }
+        std::sort(explicitBreaks.begin(), explicitBreaks.end(),
+            [](const AgisClassBreak& a, const AgisClassBreak& b) { return a.minimum < b.minimum; });
+    }
+
     auto palette = [&](double t, int ramp, bool reverse) -> std::array<unsigned char, 3> {
         static const AgisRampStop viridis[]={{0,68,1,84},{0.25,59,82,139},{0.5,33,145,140},{0.75,94,201,98},{1,253,231,37}};
         static const AgisRampStop terrain[]={{0,40,80,160},{0.25,30,150,190},{0.45,70,150,80},{0.65,190,170,90},{0.82,150,100,60},{1,245,245,235}};
@@ -309,9 +331,20 @@ Java_com_agis_app_GdalEngine_nativeRenderRaster(JNIEnv* env, jobject, jstring jp
         } else if (singleBandMode && (rendererMode == 1 || rendererMode == 3)) {
             for (size_t i = 0; i < count; ++i) {
                 const double range=maxs[0]-mins[0];
-                double t=(range>0.0&&std::isfinite(values[0][i]))?std::max(0.0,std::min(1.0,(static_cast<double>(values[0][i])-mins[0])/range)):0.0;
-                if (rendererMode == 3) { const int cls = std::min(classCount - 1, static_cast<int>(t * classCount)); t = (static_cast<double>(cls) + 0.5) / classCount; }
-                const auto color=palette(t,rampId,reverseRamp);rgba[i]=color[outBand];
+                if (rendererMode == 3 && !explicitBreaks.empty() && std::isfinite(values[0][i])) {
+                    const double value = static_cast<double>(values[0][i]);
+                    const AgisClassBreak* selected = nullptr;
+                    for (const auto& item : explicitBreaks) {
+                        if (value >= item.minimum && value <= item.maximum) { selected = &item; break; }
+                    }
+                    if (!selected) selected = value < explicitBreaks.front().minimum ? &explicitBreaks.front() : &explicitBreaks.back();
+                    const int channels[3] = {selected->r, selected->g, selected->b};
+                    rgba[i] = static_cast<unsigned char>(channels[outBand]);
+                } else {
+                    double t=(range>0.0&&std::isfinite(values[0][i]))?std::max(0.0,std::min(1.0,(static_cast<double>(values[0][i])-mins[0])/range)):0.0;
+                    if (rendererMode == 3) { const int cls = std::min(classCount - 1, static_cast<int>(t * classCount)); t = (static_cast<double>(cls) + 0.5) / classCount; }
+                    const auto color=palette(t,rampId,reverseRamp);rgba[i]=color[outBand];
+                }
             }
         } else {
             const int sourceBand = std::min(outBand, readBands - 1);

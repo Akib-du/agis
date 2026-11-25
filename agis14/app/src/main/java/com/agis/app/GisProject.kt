@@ -8,7 +8,7 @@ object GisProject {
     private const val FORMAT = "agis-project"
     private const val VERSION = 1
 
-    fun encode(layers: List<GisLayer>, activeLayer: Int, centerLon: Double, centerLat: Double, zoom: Double, layerOrder: List<String> = emptyList()): String {
+    fun encode(layers: List<GisLayer>, activeLayer: Int, centerLon: Double, centerLat: Double, zoom: Double, layerOrder: List<String> = emptyList(), rasters: List<GisRasterLayer> = emptyList()): String {
         val layerArray = JSONArray()
         layers.forEach { layer ->
             layerArray.put(JSONObject()
@@ -48,19 +48,44 @@ object GisProject {
                     .put("customColorRamp", JSONArray().also { colors -> layer.symbology.customColorRamp.forEach { colors.put(it) } }))
                 .put("geojson", GeoJson.encode(layer)))
         }
+        val rasterArray = JSONArray()
+        rasters.forEach { raster ->
+            rasterArray.put(JSONObject()
+                .put("id", raster.id).put("name", raster.name).put("pngPath", raster.pngPath)
+                .put("sourcePath", raster.sourcePath).put("visible", raster.visible)
+                .put("topLeftLon", raster.topLeftLon).put("topLeftLat", raster.topLeftLat)
+                .put("topRightLon", raster.topRightLon).put("topRightLat", raster.topRightLat)
+                .put("bottomRightLon", raster.bottomRightLon).put("bottomRightLat", raster.bottomRightLat)
+                .put("bottomLeftLon", raster.bottomLeftLon).put("bottomLeftLat", raster.bottomLeftLat)
+                .put("renderer", raster.renderer).put("band", raster.band)
+                .put("redBand", raster.redBand).put("greenBand", raster.greenBand).put("blueBand", raster.blueBand)
+                .put("colorRamp", raster.colorRamp).put("classCount", raster.classCount)
+                .put("reverseRamp", raster.reverseRamp)
+                .put("rasterMin", if (raster.rasterMin.isFinite()) raster.rasterMin else JSONObject.NULL)
+                .put("rasterMax", if (raster.rasterMax.isFinite()) raster.rasterMax else JSONObject.NULL)
+                .put("renderMaxDimension", raster.renderMaxDimension)
+                .put("baseDisplayZoom", if (raster.baseDisplayZoom.isFinite()) raster.baseDisplayZoom else JSONObject.NULL)
+                .put("classifiedLegend", raster.classifiedLegend)
+                .put("customColorRamp", JSONArray().also { colors -> raster.customColorRamp.forEach { colors.put(it) } })
+                .put("classBreaks", JSONArray().also { breaks -> raster.classBreaks.forEach { item ->
+                    breaks.put(JSONObject().put("minimum", item.minimum).put("maximum", item.maximum).put("label", item.label).put("color", item.color))
+                } })
+            )
+        }
         return JSONObject()
             .put("format", FORMAT)
             .put("version", VERSION)
             .put("activeLayer", activeLayer.coerceIn(0, (layers.size - 1).coerceAtLeast(0)))
             .put("view", JSONObject().put("longitude", centerLon).put("latitude", centerLat).put("zoom", zoom))
             .put("layers", layerArray)
-            .put("layerOrder", JSONArray().also { order -> layerOrder.filter { it.startsWith("V:") }.forEach { order.put(it) } })
+            .put("rasters", rasterArray)
+            .put("layerOrder", JSONArray().also { order -> layerOrder.filter { it.startsWith("V:") || it.startsWith("R:") }.forEach { order.put(it) } })
             .toString(2)
     }
 
     data class Loaded(val layers: MutableList<GisLayer>, val activeLayer: Int,
                       val longitude: Double, val latitude: Double, val zoom: Double,
-                      val layerOrder: List<String>)
+                      val layerOrder: List<String>, val rasters: MutableList<GisRasterLayer>)
 
     fun decode(source: String): Loaded {
         val root = JSONObject(source)
@@ -113,10 +138,45 @@ object GisProject {
             layer.symbology.labelPlacement = style.optString("labelPlacement", "point").takeIf { it == "point" || it == "line" } ?: "point"
             layers.add(layer)
         }
+        val rasters = mutableListOf<GisRasterLayer>()
+        val rasterArray = root.optJSONArray("rasters")
+        if (rasterArray != null) for (i in 0 until rasterArray.length()) {
+            val item = rasterArray.optJSONObject(i) ?: continue
+            val colorsArray = item.optJSONArray("customColorRamp")
+            val colors = if (colorsArray == null) listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725") else
+                (0 until colorsArray.length()).map { colorsArray.optString(it) }
+                    .filter { it.matches(Regex("#[0-9A-Fa-f]{6}")) }.ifEmpty { listOf("#000000", "#FFFFFF") }
+            val breaksArray = item.optJSONArray("classBreaks")
+            val breaks = if (breaksArray == null) emptyList() else (0 until breaksArray.length()).mapNotNull { index ->
+                val b = breaksArray.optJSONObject(index) ?: return@mapNotNull null
+                val low = b.optDouble("minimum", Double.NaN)
+                val high = b.optDouble("maximum", Double.NaN)
+                val color = b.optString("color", "#000000")
+                if (low.isFinite() && high.isFinite() && high > low && color.matches(Regex("#[0-9A-Fa-f]{6}")))
+                    GisRasterClassBreak(low, high, b.optString("label", "Class ${index + 1}"), color) else null
+            }
+            rasters.add(GisRasterLayer(
+                id = item.optString("id", java.util.UUID.randomUUID().toString()),
+                name = item.optString("name", "Raster ${i + 1}"), pngPath = item.optString("pngPath", ""),
+                sourcePath = item.optString("sourcePath", ""), visible = item.optBoolean("visible", true),
+                topLeftLon = item.optDouble("topLeftLon", 0.0), topLeftLat = item.optDouble("topLeftLat", 0.0),
+                topRightLon = item.optDouble("topRightLon", 0.0), topRightLat = item.optDouble("topRightLat", 0.0),
+                bottomRightLon = item.optDouble("bottomRightLon", 0.0), bottomRightLat = item.optDouble("bottomRightLat", 0.0),
+                bottomLeftLon = item.optDouble("bottomLeftLon", 0.0), bottomLeftLat = item.optDouble("bottomLeftLat", 0.0),
+                renderer = item.optInt("renderer", 0).coerceIn(0, 3), band = item.optInt("band", 1).coerceAtLeast(1),
+                redBand = item.optInt("redBand", 1).coerceAtLeast(1), greenBand = item.optInt("greenBand", 2).coerceAtLeast(1),
+                blueBand = item.optInt("blueBand", 3).coerceAtLeast(1), colorRamp = item.optInt("colorRamp", 0).coerceIn(0, 6),
+                classCount = item.optInt("classCount", 5).coerceIn(2, 20), reverseRamp = item.optBoolean("reverseRamp", false),
+                rasterMin = item.optDouble("rasterMin", Double.NaN), rasterMax = item.optDouble("rasterMax", Double.NaN),
+                renderMaxDimension = item.optInt("renderMaxDimension", 4096).coerceIn(512, 8192),
+                baseDisplayZoom = item.optDouble("baseDisplayZoom", Double.NaN),
+                customColorRamp = colors, classBreaks = breaks, classifiedLegend = item.optBoolean("classifiedLegend", true)
+            ))
+        }
         val view = root.optJSONObject("view") ?: JSONObject()
         val orderArray = root.optJSONArray("layerOrder")
         val order = if (orderArray == null) emptyList() else (0 until orderArray.length()).map { orderArray.getString(it) }
         return Loaded(layers, root.optInt("activeLayer", 0).coerceIn(0, (layers.size - 1).coerceAtLeast(0)),
-            view.optDouble("longitude", 90.41), view.optDouble("latitude", 23.81), view.optDouble("zoom", 6.0), order)
+            view.optDouble("longitude", 90.41), view.optDouble("latitude", 23.81), view.optDouble("zoom", 6.0), order, rasters)
     }
 }
