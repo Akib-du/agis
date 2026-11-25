@@ -1323,21 +1323,28 @@ def render_xyz_raster_tile(source_path, z, x, y, renderer, band,
         else:
             lo, hi = ranges[0]
             norm = np.clip((arrays[0] - lo) / max(hi - lo, 1e-12), 0, 1)
-            if effective_renderer == 3:
-                n = max(2, int(class_count))
-                norm = (np.minimum(n - 1, (norm * n).astype(np.int32)) + 0.5) / n
             colors = palettes[int(ramp)] if 0 <= int(ramp) < len(palettes) else palettes[0]
             if int(ramp) == 6 and custom_colors:
                 colors = custom_colors
             if reverse:
                 colors = list(reversed(colors))
             stops = np.asarray([[int(c[i:i+2], 16) for i in (1, 3, 5)]
-                                for c in colors], dtype=np.float32)
-            positions = np.linspace(0.0, 1.0, len(stops))
-            channels = [np.interp(norm, positions, stops[:, k]).astype(np.uint8)
-                        for k in range(3)]
-            rgba = np.dstack([channels[0], channels[1], channels[2],
-                              valid.astype(np.uint8) * 255])
+                                for c in colors], dtype=np.uint8)
+            if effective_renderer == 3:
+                # Classified renderer: assign one solid color per class, never interpolate.
+                n = max(2, int(class_count))
+                class_index = np.minimum(n - 1, np.floor(norm * n).astype(np.int32))
+                palette_index = np.minimum(len(stops) - 1,
+                    np.floor(class_index * len(stops) / n).astype(np.int32))
+                rgb = stops[palette_index]
+                rgba = np.dstack([rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2],
+                                  valid.astype(np.uint8) * 255])
+            else:
+                positions = np.linspace(0.0, 1.0, len(stops))
+                channels = [np.interp(norm, positions, stops[:, k]).astype(np.uint8)
+                            for k in range(3)]
+                rgba = np.dstack([channels[0], channels[1], channels[2],
+                                  valid.astype(np.uint8) * 255])
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     Image.fromarray(rgba, mode="RGBA").save(output_path, format="PNG")
