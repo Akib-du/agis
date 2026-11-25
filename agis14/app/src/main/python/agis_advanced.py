@@ -263,18 +263,39 @@ def distance_analysis(source_path, output_path, operation="distance accumulation
         source = gdal.Open(source_path, gdal.GA_ReadOnly)
         if source is None:
             raise ValueError("Cannot open source raster.")
-        mem = gdal.GetDriverByName("MEM").Create("", source.RasterXSize, source.RasterYSize, 1, gdal.GDT_Byte)
-        mem.SetGeoTransform(source.GetGeoTransform())
-        mem.SetProjection(source.GetProjection())
-        values = source.GetRasterBand(1).ReadAsArray()
-        mask = np.isfinite(values) & (values != (source.GetRasterBand(1).GetNoDataValue() or -999999)) & (values != 0)
-        mem.GetRasterBand(1).WriteArray(mask.astype("uint8"))
-        result = gdal.GetDriverByName("GTiff").CreateCopy(output_path, mem, options=["COMPRESS=DEFLATE"])
-        outband = result.GetRasterBand(1)
-        gdal.ComputeProximity(mem.GetRasterBand(1), outband, ["DISTUNITS=GEO", "VALUES=1"])
-        result.FlushCache()
-        result = None; mem = None; source = None
-        return {"kind": "raster", "path": output_path, "algorithm": "GDAL Euclidean proximity"}
+        try:
+            source_band = source.GetRasterBand(1)
+            values = source_band.ReadAsArray()
+            valid = np.isfinite(values)
+            source_nodata = source_band.GetNoDataValue()
+            if source_nodata is not None:
+                valid &= values != source_nodata
+            mask = valid & (values != 0)
+            if not np.any(mask):
+                raise ValueError("Source raster contains no non-zero source cells.")
+            memory = gdal.GetDriverByName("MEM").Create(
+                "", source.RasterXSize, source.RasterYSize, 1, gdal.GDT_Byte
+            )
+            memory.SetGeoTransform(source.GetGeoTransform())
+            memory.SetProjection(source.GetProjection())
+            memory.GetRasterBand(1).WriteArray(mask.astype("uint8"))
+            output = gdal.GetDriverByName("GTiff").Create(
+                output_path, source.RasterXSize, source.RasterYSize, 1,
+                gdal.GDT_Float32, options=["COMPRESS=DEFLATE", "TILED=YES"]
+            )
+            output.SetGeoTransform(source.GetGeoTransform())
+            output.SetProjection(source.GetProjection())
+            output_band = output.GetRasterBand(1)
+            output_band.SetNoDataValue(-9999.0)
+            gdal.ComputeProximity(memory.GetRasterBand(1), output_band,
+                                  ["DISTUNITS=GEO", "VALUES=1", "NODATA=-9999"])
+            output.FlushCache()
+            output = None
+            memory = None
+            return {"kind": "raster", "path": output_path,
+                    "algorithm": "GDAL Euclidean distance accumulation", "units": "map units"}
+        finally:
+            source = None
     if not cost_path:
         raise ValueError("Cost Distance requires a source raster and a separate friction/cost raster.")
     import rasterio
@@ -287,6 +308,8 @@ def distance_analysis(source_path, output_path, operation="distance accumulation
         valid = source_valid & np.isfinite(friction)
         if cost.nodata is not None:
             valid &= friction != cost.nodata
+        if np.any(friction[valid] < 0):
+            raise ValueError("Cost/friction values cannot be negative. Use zero or positive values.")
         friction[~valid] = np.nan
         if src.width * src.height > 500_000:
             raise ValueError("Cost Distance is limited to 500,000 cells per run on mobile. Clip/resample the cost raster first.")
@@ -296,22 +319,30 @@ def distance_analysis(source_path, output_path, operation="distance accumulation
         seeds = valid & (source_values != 0)
         if not np.any(seeds):
             raise ValueError("Source raster must contain non-zero source cells.")
-        for r, c in zip(*np.where(seeds)):
-            dist[r, c] = 0.0
-            heapq.heappush(heap, (0.0, int(r), int(c)))
+        for r, col in zip(*np.where(seeds)):
+            dist[r, col] = 0.0
+            heapq.heappush(heap, (0.0, int(r), int(col)))
         xres, yres = abs(src.transform.a), abs(src.transform.e)
-        offsets = [(-1,0,yres), (1,0,yres), (0,-1,xres), (0,1,xres),
-                   (-1,-1,math.hypot(xres,yres)), (-1,1,math.hypot(xres,yres)),
-                   (1,-1,math.hypot(xres,yres)), (1,1,math.hypot(xres,yres))]
+        geographic = bool(src.crs and src.crs.is_geographic)
         while heap:
-            current, r, c = heapq.heappop(heap)
-            if current != dist[r, c]:
+            current, r, col = heapq.heappop(heap)
+            if current != dist[r, col]:
                 continue
+            if geographic:
+                latitude = src.transform.f + (r + 0.5) * src.transform.e
+                dx = xres * 111319.49079327358 * max(0.01, math.cos(math.radians(latitude)))
+                dy = yres * 111319.49079327358
+            else:
+                dx, dy = xres, yres
+            diagonal = math.hypot(dx, dy)
+            offsets = [(-1,0,dy), (1,0,dy), (0,-1,dx), (0,1,dx),
+                       (-1,-1,diagonal), (-1,1,diagonal),
+                       (1,-1,diagonal), (1,1,diagonal)]
             for dr, dc, length in offsets:
-                rr, cc = r + dr, c + dc
+                rr, cc = r + dr, col + dc
                 if rr < 0 or cc < 0 or rr >= h or cc >= w or not valid[rr, cc]:
                     continue
-                candidate = current + length * (friction[r, c] + friction[rr, cc]) * 0.5
+                candidate = current + length * (friction[r, col] + friction[rr, cc]) * 0.5
                 if candidate < dist[rr, cc]:
                     dist[rr, cc] = candidate
                     heapq.heappush(heap, (candidate, rr, cc))
@@ -319,7 +350,8 @@ def distance_analysis(source_path, output_path, operation="distance accumulation
         _save_raster(dist.astype("float32"), src, output_path, "float32", -9999.0)
         return {"kind": "raster", "path": output_path, "algorithm": "8-neighbour accumulated cost"}
     finally:
-        src.close(); cost.close()
+        src.close()
+        cost.close()
 
 
 def interpolation(points_geojson, output_path, method="IDW", field="", options=None):
