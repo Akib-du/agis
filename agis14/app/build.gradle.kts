@@ -93,6 +93,8 @@ chaquopy {
             install("wheels/rasterio-1.4.3-cp313-cp313-android_24_arm64_v8a.whl")
             options("--extra-index-url", "https://chaquo.com/pypi-upstream/")
             install("pandas==2.3.2+2.g9f78ceb16d")
+            install("openpyxl==3.1.5")
+            install("et-xmlfile==2.0.0")
             install("wheels/matplotlib-3.11.1-cp313-cp313-android_24_arm64_v8a.whl")
         }
     }
