@@ -656,7 +656,6 @@ def spatial_statistics(geojson, tool, field, options=None):
     values = np.asarray([float((f.get("properties") or {}).get(field)) for f in features],dtype="float64")
     if not np.all(np.isfinite(values)):
         raise ValueError("The selected analysis field must be numeric and populated for every feature.")
-    from osgeo import ogr
     geoms = [_ogr_geometry(f["geometry"]) for f in features]
     centers = []
     for g in geoms:
