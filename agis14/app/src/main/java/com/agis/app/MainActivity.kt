@@ -1270,6 +1270,17 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == openCode && data.clipData != null && data.clipData!!.itemCount > 0) {
+            val selectedUris = (0 until data.clipData!!.itemCount).map { data.clipData!!.getItemAt(it).uri }
+            selectedUris.forEach { selectedUri ->
+                runCatching {
+                    val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    contentResolver.takePersistableUriPermission(selectedUri, flags)
+                }
+                importDataUri(selectedUri)
+            }
+            return
+        }
         val uri = data.data ?: return
         try {
             when (requestCode) {
