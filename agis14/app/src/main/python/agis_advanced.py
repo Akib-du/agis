@@ -174,6 +174,17 @@ def _flow_graph(dem, valid, xres, yres, flat_parent=None):
     return direction, downstream, order
 
 
+def _flow_accumulation(downstream, topo):
+    """Count upstream cells for a single-flow-direction D8 graph."""
+    flat = downstream.ravel()
+    accumulation = np.zeros(flat.size, dtype="float64")
+    for index in topo:
+        target = int(flat[index])
+        if target >= 0:
+            accumulation[target] += accumulation[index] + 1.0
+    return accumulation.reshape(downstream.shape)
+
+
 def hydrology(input_path, output_path, operation="flow accumulation", options=None):
     options = options or {}
     src, data, valid = _raster_read(input_path)
@@ -224,13 +235,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             nodata = 255
             result[~valid] = nodata
         elif operation in ("stream order", "strahler order"):
-            # ESRI-style flow accumulation counts upstream cells, not the
-            # current cell. Each processed cell contributes itself + its upstream total.
-            accumulation = np.zeros(data.size, dtype="float64")
-            for index in topo:
-                target = downstream.flat[index]
-                if target >= 0:
-                    accumulation[target] += accumulation[index] + 1.0
+            accumulation = _flow_accumulation(downstream, topo).ravel()
             threshold = max(1.0, float(options.get("stream_threshold", 10)))
             stream_mask = flat_valid & (accumulation >= threshold)
             stream_order = np.zeros(data.size, dtype=np.uint16)
@@ -254,13 +259,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             nodata = 65535
             result[~valid] = nodata
         else:
-            # ESRI-style flow accumulation counts upstream cells, not the
-            # current cell. Each processed cell contributes itself + its upstream total.
-            accumulation = np.zeros(data.size, dtype="float64")
-            for index in topo:
-                target = downstream.flat[index]
-                if target >= 0:
-                    accumulation[target] += accumulation[index] + 1.0
+            accumulation = _flow_accumulation(downstream, topo).ravel()
             result = accumulation.reshape(data.shape).astype("float32")
             nodata = -9999.0
             result[~valid] = nodata
@@ -615,6 +614,8 @@ def line_of_sight(input_path, options=None):
     target_h = float(options.get("target_height",1.7))
     samples = max(100, int(options.get("samples",500)))
     with rasterio.open(input_path) as src:
+        if src.crs is None:
+            raise ValueError("Line of Sight requires a DEM with a defined CRS.")
         xy = [(start[0]+(end[0]-start[0])*i/(samples-1),
                start[1]+(end[1]-start[1])*i/(samples-1)) for i in range(samples)]
         coords = xy
@@ -627,6 +628,8 @@ def line_of_sight(input_path, options=None):
             elevations[elevations==src.nodata]=np.nan
         if not np.isfinite(elevations[0]) or not np.isfinite(elevations[-1]):
             raise ValueError("Line of Sight start and end locations must fall on valid DEM cells.")
+        if not np.all(np.isfinite(elevations)):
+            raise ValueError("Line of Sight crosses NoData terrain; fill or interpolate the DEM gap before analysis.")
         line_distance = np.linspace(0,1,samples)
         terrain = elevations
         ground_start = terrain[0]+observer_h
@@ -1169,15 +1172,18 @@ def raster_to_polyline(input_path, output_path, interval=10.0):
     from osgeo import gdal, ogr, osr
     src=gdal.Open(input_path,gdal.GA_ReadOnly)
     if src is None:raise ValueError("Cannot open input raster.")
+    if not src.GetProjection():
+        src=None
+        raise ValueError("Raster To Polyline requires a raster with a defined coordinate reference system.")
     memory=ogr.GetDriverByName("Memory").CreateDataSource("contours")
     srs=osr.SpatialReference();srs.ImportFromWkt(src.GetProjection())
     layer=memory.CreateLayer("contours",srs,ogr.wkbLineString)
     layer.CreateField(ogr.FieldDefn("elevation",ogr.OFTReal))
+    if float(interval) <= 0:
+        memory=None;src=None
+        raise ValueError("Contour interval must be greater than zero.")
     gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,0,[],0,0,layer,-1,0)
     features=[]
-    if not src.GetProjection():
-        memory=None;src=None
-        raise ValueError("Raster To Polyline requires a raster with a defined coordinate reference system.")
     source_srs=osr.SpatialReference()
     source_srs.ImportFromWkt(src.GetProjection())
     target_srs=osr.SpatialReference()
