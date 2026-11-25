@@ -237,6 +237,8 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
         elif operation in ("stream order", "strahler order"):
             accumulation = _flow_accumulation(downstream, topo).ravel()
             threshold = max(1.0, float(options.get("stream_threshold", 10)))
+            # Stream cells are explicitly thresholded; non-stream cells become NoData
+            # so they render transparent rather than as a misleading zero-order raster.
             stream_mask = flat_valid & (accumulation >= threshold)
             stream_order = np.zeros(data.size, dtype=np.uint16)
             max_upstream_order = np.zeros(data.size, dtype=np.uint16)
@@ -257,7 +259,7 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
                         max_upstream_count[target] = min(255, int(max_upstream_count[target]) + 1)
             result = stream_order.reshape(data.shape)
             nodata = 65535
-            result[~valid] = nodata
+            result[~stream_mask.reshape(data.shape)] = nodata
         else:
             accumulation = _flow_accumulation(downstream, topo).ravel()
             result = accumulation.reshape(data.shape).astype("float32")
