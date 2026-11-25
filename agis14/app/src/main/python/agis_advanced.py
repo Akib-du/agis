@@ -91,8 +91,8 @@ def _raster_read(path):
 def _priority_fill(elevation, valid):
     """Priority-Flood sink filling. Returns a filled Float64 DEM."""
     h, w = elevation.shape
-    if h * w > 4_000_000:
-        raise ValueError("Hydrology is limited to 4 million cells per run on mobile. Clip the DEM first.")
+    if h * w > 1_200_000:
+        raise ValueError("Hydrology is limited to 1.2 million cells per run on mobile. Clip the DEM to a smaller study area first.")
     filled = elevation.copy()
     seen = np.zeros((h, w), dtype=bool)
     heap = []
@@ -272,8 +272,8 @@ def distance_analysis(source_path, output_path, operation="distance accumulation
         if cost.nodata is not None:
             valid &= friction != cost.nodata
         friction[~valid] = np.nan
-        if src.width * src.height > 2_000_000:
-            raise ValueError("Cost Distance is limited to 2 million cells per run on mobile.")
+        if src.width * src.height > 500_000:
+            raise ValueError("Cost Distance is limited to 500,000 cells per run on mobile. Clip/resample the cost raster first.")
         h, w = source_values.shape
         dist = np.full((h, w), np.inf, dtype="float64")
         heap = []
@@ -316,6 +316,8 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     points = [p for p in points if p[2].get(field) not in (None, "")]
     if len(points) < 3:
         raise ValueError("Interpolation requires at least three point features with numeric values.")
+    if len(points) > 3000:
+        raise ValueError("Interpolation is limited to 3,000 sample points on mobile. Filter or aggregate the points first.")
     try:
         xs = np.asarray([p[0] for p in points], dtype="float64")
         ys = np.asarray([p[1] for p in points], dtype="float64")
@@ -333,6 +335,10 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     bottom, top = float(ys.min()-buffer), float(ys.max()+buffer)
     width = max(2, min(4096, int(math.ceil((right-left)/cell))))
     height = max(2, min(4096, int(math.ceil((top-bottom)/cell))))
+    if width * height > 1_500_000:
+        raise ValueError("Interpolation output is limited to 1.5 million cells on mobile. Increase cell_size or reduce the study extent.")
+    if method.lower() in ("kriging", "ordinary kriging") and (len(points) > 500 or width * height > 100_000):
+        raise ValueError("Kriging is limited to 500 sample points and 100,000 output cells on mobile.")
     xcoords = left + (np.arange(width) + 0.5) * cell
     ycoords = top - (np.arange(height) + 0.5) * cell
     method = method.lower()
@@ -354,22 +360,26 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
                         weights = np.linalg.lstsq(matrix, rhs, rcond=None)[0][:-1]
                         output[r,c] = float(np.dot(weights, values))
     else:
-        for r0 in range(0, height, 64):
-            gy, gx = np.meshgrid(ycoords[r0:min(height,r0+64)], xcoords)
-            grid = np.column_stack([gx.ravel(), gy.ravel()])
-            delta = grid[:,None,:] - np.column_stack([xs,ys])[None,:,:]
-            d2 = np.sum(delta*delta, axis=2)
-            nearest = np.argmin(d2, axis=1)
-            if method in ("nearest", "nearest neighbor"):
-                vals = values[nearest]
-            else:
-                exact = d2 < 1e-20
-                weights = 1.0 / np.maximum(d2, 1e-20) ** (power/2.0)
-                vals = (weights @ values) / np.maximum(weights.sum(axis=1), 1e-30)
-                rows, cols = np.where(exact)
-                if len(rows):
-                    vals[rows] = values[nearest[rows]]
-            output[r0:min(height,r0+64), :] = vals.reshape((-1,width))
+        sample_xy = np.column_stack([xs, ys])
+        for r0 in range(0, height, 4):
+            for c0 in range(0, width, 64):
+                ytile = ycoords[r0:min(height,r0+4)]
+                xtile = xcoords[c0:min(width,c0+64)]
+                gy, gx = np.meshgrid(ytile, xtile, indexing="ij")
+                grid = np.column_stack([gx.ravel(), gy.ravel()])
+                delta = grid[:,None,:] - sample_xy[None,:,:]
+                d2 = np.sum(delta*delta, axis=2)
+                nearest = np.argmin(d2, axis=1)
+                if method in ("nearest", "nearest neighbor"):
+                    vals = values[nearest]
+                else:
+                    exact = d2 < 1e-20
+                    weights = 1.0 / np.maximum(d2, 1e-20) ** (power/2.0)
+                    vals = (weights @ values) / np.maximum(weights.sum(axis=1), 1e-30)
+                    rows = np.where(exact.any(axis=1))[0]
+                    if len(rows):
+                        vals[rows] = values[nearest[rows]]
+                output[r0:min(height,r0+4), c0:min(width,c0+64)] = vals.reshape((len(ytile),len(xtile)))
     transform_affine = from_origin(left, top, (right-left)/width, (top-bottom)/height)
     profile = {"driver":"GTiff","height":height,"width":width,"count":1,"dtype":"float32",
                "crs":target_crs,"transform":transform_affine,"nodata":-9999.0,"compress":"deflate"}
@@ -455,7 +465,8 @@ def zonal_statistics(raster_path, polygons_geojson, zone_field="", options=None)
             geom = feature.get("geometry")
             if not geom:
                 continue
-            projected = transform_geom("EPSG:4326", src.crs, geom, precision=-1) if src.crs and src.crs.to_string() != "EPSG:4326" else geom
+            input_crs = options.get("input_crs", "EPSG:4326")
+            projected = transform_geom(input_crs, src.crs, geom, precision=-1) if src.crs and str(src.crs) != input_crs else geom
             mask = geometry_mask([projected], out_shape=(src.height,src.width), transform=src.transform, invert=True)
             mask &= np.isfinite(data)
             if src.nodata is not None:
@@ -554,6 +565,8 @@ def spatial_statistics(geojson, tool, field, options=None):
     features = fc.get("features", [])
     if len(features) < 3:
         raise ValueError("Spatial statistics requires at least three features.")
+    if len(features) > 2000:
+        raise ValueError("Spatial statistics is limited to 2,000 features on mobile because spatial weights require an N by N matrix.")
     values = np.asarray([float((f.get("properties") or {}).get(field)) for f in features],dtype="float64")
     if not np.all(np.isfinite(values)):
         raise ValueError("The selected analysis field must be numeric and populated for every feature.")
@@ -917,7 +930,7 @@ def raster_to_polyline(input_path, output_path, interval=10.0):
     srs=osr.SpatialReference();srs.ImportFromWkt(src.GetProjection())
     layer=memory.CreateLayer("contours",srs,ogr.wkbLineString)
     layer.CreateField(ogr.FieldDefn("elevation",ogr.OFTReal))
-    gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,[],0,0,layer,0,0)
+    gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,0,[],0,0,layer,-1,0)
     features=[]
     source_srs=osr.SpatialReference()
     source_srs.ImportFromWkt(src.GetProjection())
