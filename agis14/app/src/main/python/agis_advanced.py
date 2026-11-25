@@ -395,21 +395,29 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     if method in ("kriging", "ordinary kriging"):
         if len(xs) > 500 or width * height > 100_000:
             raise ValueError("Kriging is limited to 500 sample points and 100,000 output cells on mobile.")
-        d = np.hypot(xs[:, None] - xs[None, :], ys[:, None] - ys[None, :])
+        sample_xy = np.column_stack([xs, ys])
+        sample_distance = np.hypot(xs[:, None] - xs[None, :], ys[:, None] - ys[None, :])
         sill = float(np.var(values)) or 1.0
-        range_v = float(options.get("range", max(right-left, top-bottom, cell)))
-        cov = sill * np.exp(-d/max(range_v, cell))
+        range_v = max(cell, float(options.get("range", max(right-left, top-bottom, cell))))
+        covariance = sill * np.exp(-sample_distance / range_v)
         matrix = np.zeros((len(xs)+1, len(xs)+1), dtype="float64")
-        matrix[:-1,:-1] = cov
-        matrix[:-1,-1] = 1; matrix[-1,:-1] = 1
-        for r0 in range(0, height, 64):
+        matrix[:-1,:-1] = covariance
+        matrix[:-1,-1] = 1.0
+        matrix[-1,:-1] = 1.0
+        matrix_inverse = np.linalg.pinv(matrix)
+        for r0 in range(0, height, 4):
             for c0 in range(0, width, 64):
-                for r in range(r0, min(height,r0+64)):
-                    for c in range(c0, min(width,c0+64)):
-                        dd = np.sqrt((xs-xcoords[c])**2+(ys-ycoords[r])**2)
-                        rhs = np.r_[sill*np.exp(-dd/max(range_v,cell)),1.0]
-                        weights = np.linalg.lstsq(matrix, rhs, rcond=None)[0][:-1]
-                        output[r,c] = float(np.dot(weights, values))
+                ytile = ycoords[r0:min(height,r0+4)]
+                xtile = xcoords[c0:min(width,c0+64)]
+                gy, gx = np.meshgrid(ytile, xtile, indexing="ij")
+                grid = np.column_stack([gx.ravel(), gy.ravel()])
+                delta = grid[:,None,:] - sample_xy[None,:,:]
+                distance = np.sqrt(np.sum(delta*delta, axis=2))
+                rhs = sill * np.exp(-distance / range_v)
+                rhs = np.vstack([rhs.T, np.ones((1, rhs.shape[0]), dtype="float64")])
+                weights = matrix_inverse @ rhs
+                estimates = values @ weights[:-1, :]
+                output[r0:min(height,r0+4), c0:min(width,c0+64)] = estimates.reshape((len(ytile),len(xtile)))
     else:
         sample_xy = np.column_stack([xs, ys])
         for r0 in range(0, height, 4):
