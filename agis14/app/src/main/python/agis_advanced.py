@@ -563,6 +563,8 @@ def viewshed(input_path, output_path, options=None):
             geographic.ImportFromEPSG(4326)
             raster_srs = osr.SpatialReference()
             raster_srs.ImportFromWkt(srs_text)
+            geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            raster_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
             if not raster_srs.IsSame(geographic):
                 coordinate_transform = osr.CoordinateTransformation(geographic, raster_srs)
                 point = ogr.Geometry(ogr.wkbPoint)
@@ -1002,11 +1004,17 @@ def _vector_management(geojson, tool, options=None):
         if geom is not None:
             out.append(_feature(json.loads(geom.ExportToJson()),feature.get("properties") or {},feature.get("id",idx+1)))
     if tool in ("feature to polygon","feature-to-polygon"):
-        coll=ogr.Geometry(ogr.wkbGeometryCollection)
+        coll=ogr.Geometry(ogr.wkbMultiLineString)
         for feature in fc.get("features",[]):
             geom=_ogr_geometry(feature.get("geometry"))
-            if geom is not None and geom.GetGeometryName().upper() in ("LINESTRING","MULTILINESTRING"):
+            if geom is None:
+                continue
+            kind=geom.GetGeometryName().upper()
+            if kind=="LINESTRING":
                 coll.AddGeometry(geom)
+            elif kind=="MULTILINESTRING":
+                for part_index in range(geom.GetGeometryCount()):
+                    coll.AddGeometry(geom.GetGeometryRef(part_index))
         polygonized=coll.Polygonize()
         out=[]
         if polygonized:
@@ -1056,6 +1064,8 @@ def raster_to_point(input_path, maximum=100000):
     import rasterio
     from rasterio.warp import transform
     with rasterio.open(input_path) as src:
+        if src.crs is None:
+            raise ValueError("Raster To Point requires a raster with a defined coordinate reference system.")
         data=src.read(1)
         valid=np.isfinite(data)
         if src.nodata is not None:valid &= data!=src.nodata
@@ -1084,10 +1094,15 @@ def raster_to_polyline(input_path, output_path, interval=10.0):
     layer.CreateField(ogr.FieldDefn("elevation",ogr.OFTReal))
     gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,0,[],0,0,layer,-1,0)
     features=[]
+    if not src.GetProjection():
+        memory=None;src=None
+        raise ValueError("Raster To Polyline requires a raster with a defined coordinate reference system.")
     source_srs=osr.SpatialReference()
     source_srs.ImportFromWkt(src.GetProjection())
     target_srs=osr.SpatialReference()
     target_srs.ImportFromEPSG(4326)
+    source_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    target_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     coordinate_transform=osr.CoordinateTransformation(source_srs,target_srs) if not source_srs.IsSame(target_srs) else None
     for i,f in enumerate(layer):
         g=f.GetGeometryRef()
