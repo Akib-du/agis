@@ -201,6 +201,10 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
                 result = stream.reshape(data.shape)
             elif operation in ("watershed", "basin"):
                 x, y = float(options.get("x", 0)), float(options.get("y", 0))
+                if src.crs and src.crs.to_string() != "EPSG:4326":
+                    from rasterio.warp import transform as transform_coords
+                    tx, ty = transform_coords("EPSG:4326", src.crs, [x], [y])
+                    x, y = float(tx[0]), float(ty[0])
                 row, col = src.index(x, y)
                 if row < 0 or col < 0 or row >= data.shape[0] or col >= data.shape[1]:
                     raise ValueError("Pour point is outside the DEM extent.")
@@ -334,8 +338,6 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
     power = float(options.get("power", 2.0))
     output = np.full((height, width), np.nan, dtype="float32")
     if method in ("kriging", "ordinary kriging"):
-        xx, yy = np.meshgrid(xs, ys)
-        d = np.sqrt((xx-xs[:,None])**2+(yy-ys[:,None])**2)
         sill = float(np.var(values)) or 1.0
         range_v = float(options.get("range", max(right-left, top-bottom, cell)))
         cov = sill * np.exp(-d/max(range_v, cell))
@@ -480,9 +482,21 @@ def viewshed(input_path, output_path, options=None):
     if src is None:
         raise ValueError("Cannot open elevation raster.")
     band = src.GetRasterBand(1)
-    transform = src.GetGeoTransform()
+    srs_text = src.GetProjection()
     px, py = float(options.get("x",0)), float(options.get("y",0))
     try:
+        if srs_text:
+            from osgeo import osr
+            geographic = osr.SpatialReference()
+            geographic.ImportFromEPSG(4326)
+            raster_srs = osr.SpatialReference()
+            raster_srs.ImportFromWkt(srs_text)
+            if not raster_srs.IsSame(geographic):
+                coordinate_transform = osr.CoordinateTransformation(geographic, raster_srs)
+                point = ogr_point = __import__("osgeo").ogr.Geometry(__import__("osgeo").ogr.wkbPoint)
+                point.AddPoint(px, py)
+                point.Transform(coordinate_transform)
+                px, py = point.GetX(), point.GetY()
         result = gdal.ViewshedGenerate(band, "GTiff", output_path, ["COMPRESS=DEFLATE"],
             px, py, float(options.get("observer_height",1.7)),
             float(options.get("target_height",0.0)), 1, 0, 0, -9999,
@@ -785,7 +799,7 @@ def network_analysis(network, points_geojson=None, tool="route", options=None):
         demands=_point_features(_fc(points_geojson))
         facility_text=str(options.get("facilities",""))
         facilities=[]
-        for item in facility_text.split(";"):
+        for item in facility_text.split("|"):
             if not item.strip():continue
             xy=[float(v.strip()) for v in item.split(",")]
             if len(xy)==2:facilities.append((xy[0],xy[1]))
@@ -1034,7 +1048,7 @@ def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
         result=cad_conversion(options.get("input_file",""),output_path)
     elif key == "las/laz processing":
         result=las_processing(options.get("input_file",""),output_path,options.get("operation","inspect"))
-    elif key in ("export cad","vector to cad"):
+    elif key in ("export cad","vector to cad","vector to cad (dxf)"):
         result=vector_to_cad(input_geojson,output_path)
     else:
         raise ValueError("Tool is not implemented: "+str(tool))
