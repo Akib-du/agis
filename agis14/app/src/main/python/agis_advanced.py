@@ -162,7 +162,6 @@ def _flow_graph(dem, valid, xres, yres):
 
 
 def hydrology(input_path, output_path, operation="flow accumulation", options=None):
-    import rasterio
     options = options or {}
     src, data, valid = _raster_read(input_path)
     try:
@@ -170,69 +169,86 @@ def hydrology(input_path, output_path, operation="flow accumulation", options=No
             raise ValueError("The DEM contains no valid elevation cells.")
         operation = operation.strip().lower()
         if operation in ("fill", "fill sinks", "fill depressions"):
-            result = _priority_fill(data, valid)
+            filled = _priority_fill(data, valid)
             nodata = src.nodata if src.nodata is not None else -9999.0
-            result[~valid] = nodata
-            _save_raster(result, src, output_path, "float32", nodata)
+            filled[~valid] = nodata
+            _save_raster(filled.astype("float32"), src, output_path, "float32", nodata)
             return {"kind": "raster", "path": output_path, "algorithm": "Priority-Flood sink fill"}
-        filled = _priority_fill(data, valid)
         xres, yres = abs(src.transform.a), abs(src.transform.e)
+        filled = _priority_fill(data, valid)
         direction, downstream, topo = _flow_graph(filled, valid, xres, yres)
+        flat_valid = valid.ravel()
         if operation in ("flow direction", "flow direction d8", "d8"):
-            result = direction.astype("uint8")
-            result[~valid] = 0
+            result = direction.copy()
+            nodata = 255
+            result[~valid] = nodata
+        elif operation in ("watershed", "basin"):
+            from rasterio.warp import transform as transform_coords
+            x, y = float(options.get("x", 0)), float(options.get("y", 0))
+            if src.crs and src.crs.to_string() != "EPSG:4326":
+                tx, ty = transform_coords("EPSG:4326", src.crs, [x], [y])
+                x, y = float(tx[0]), float(ty[0])
+            row, col = src.index(x, y)
+            if row < 0 or col < 0 or row >= data.shape[0] or col >= data.shape[1]:
+                raise ValueError("Pour point is outside the DEM extent.")
+            seed = row * data.shape[1] + col
+            if not flat_valid[seed]:
+                raise ValueError("Pour point falls on a NoData DEM cell.")
+            reverse = [[] for _ in range(data.size)]
+            for index, target in enumerate(downstream):
+                if target >= 0:
+                    reverse[int(target)].append(index)
+            selected = np.zeros(data.size, dtype=np.uint8)
+            queue = [seed]
+            selected[seed] = 1
+            while queue:
+                current = queue.pop()
+                for upstream in reverse[current]:
+                    if not selected[upstream]:
+                        selected[upstream] = 1
+                        queue.append(upstream)
+            result = selected.reshape(data.shape)
+            nodata = 255
+            result[~valid] = nodata
+        elif operation in ("stream order", "strahler order"):
+            accumulation = np.zeros(data.size, dtype="float64")
+            accumulation[flat_valid] = 1.0
+            for index in topo:
+                target = downstream[index]
+                if target >= 0:
+                    accumulation[target] += accumulation[index]
+            threshold = max(1.0, float(options.get("stream_threshold", 10)))
+            stream_mask = flat_valid & (accumulation >= threshold)
+            stream_order = np.zeros(data.size, dtype=np.uint16)
+            max_upstream_order = np.zeros(data.size, dtype=np.uint16)
+            max_upstream_count = np.zeros(data.size, dtype=np.uint8)
+            for index in topo:
+                if not stream_mask[index]:
+                    continue
+                order = 1 if max_upstream_order[index] == 0 else int(max_upstream_order[index])
+                if max_upstream_count[index] >= 2:
+                    order += 1
+                stream_order[index] = order
+                target = downstream[index]
+                if target >= 0 and stream_mask[target]:
+                    if order > max_upstream_order[target]:
+                        max_upstream_order[target] = order
+                        max_upstream_count[target] = 1
+                    elif order == max_upstream_order[target]:
+                        max_upstream_count[target] = min(255, int(max_upstream_count[target]) + 1)
+            result = stream_order.reshape(data.shape)
+            nodata = 65535
+            result[~valid] = nodata
         else:
             accumulation = np.zeros(data.size, dtype="float64")
-            accumulation[valid.ravel()] = 1.0
-            if operation in ("stream order", "strahler order"):
-                stream = np.zeros(data.size, dtype="uint16")
-                stream[valid.ravel()] = 1
-                max_order = np.zeros(data.size, dtype="uint16")
-                max_count = np.zeros(data.size, dtype="uint8")
-                for index in topo:
-                    target = downstream[index]
-                    if target >= 0:
-                        if stream[index] > max_order[target]:
-                            max_order[target] = stream[index]
-                            max_count[target] = 1
-                        elif stream[index] == max_order[target]:
-                            max_count[target] = min(255, int(max_count[target]) + 1)
-                        stream[target] = max_order[target] + (1 if max_count[target] >= 2 else 0)
-                result = stream.reshape(data.shape)
-            elif operation in ("watershed", "basin"):
-                x, y = float(options.get("x", 0)), float(options.get("y", 0))
-                if src.crs and src.crs.to_string() != "EPSG:4326":
-                    from rasterio.warp import transform as transform_coords
-                    tx, ty = transform_coords("EPSG:4326", src.crs, [x], [y])
-                    x, y = float(tx[0]), float(ty[0])
-                row, col = src.index(x, y)
-                if row < 0 or col < 0 or row >= data.shape[0] or col >= data.shape[1]:
-                    raise ValueError("Pour point is outside the DEM extent.")
-                seed = row * data.shape[1] + col
-                reverse = [[] for _ in range(data.size)]
-                for i, target in enumerate(downstream):
-                    if target >= 0:
-                        reverse[int(target)].append(i)
-                selected = np.zeros(data.size, dtype=np.uint8)
-                queue = [seed]
-                selected[seed] = 1
-                while queue:
-                    current = queue.pop()
-                    for upstream in reverse[current]:
-                        if not selected[upstream]:
-                            selected[upstream] = 1
-                            queue.append(upstream)
-                result = selected.reshape(data.shape)
-            else:
-                for index in topo:
-                    target = downstream[index]
-                    if target >= 0:
-                        accumulation[target] += accumulation[index]
-                result = accumulation.reshape(data.shape)
-        nodata = src.nodata if src.nodata is not None else 0
-        if result.dtype.kind == "f":
-            result = result.astype("float32")
-        result[~valid] = nodata
+            accumulation[flat_valid] = 1.0
+            for index in topo:
+                target = downstream[index]
+                if target >= 0:
+                    accumulation[target] += accumulation[index]
+            result = accumulation.reshape(data.shape).astype("float32")
+            nodata = -9999.0
+            result[~valid] = nodata
         _save_raster(result, src, output_path, str(result.dtype), nodata)
         return {"kind": "raster", "path": output_path, "algorithm": operation}
     finally:
