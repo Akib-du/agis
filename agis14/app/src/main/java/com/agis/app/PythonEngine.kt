@@ -184,6 +184,16 @@ object PythonEngine {
             .callAttr("set_layer_registry", layersJson)
     }
 
+    fun advancedTool(context: Context, tool: String, inputGeoJson: String,
+                     secondGeoJson: String, rasterPath: String, secondRasterPath: String,
+                     optionsJson: String, outputPath: String): String {
+        start(context)
+        return Python.getInstance().getModule("agis_advanced").callAttr(
+            "run_advanced_tool", tool, inputGeoJson, secondGeoJson,
+            rasterPath, secondRasterPath, optionsJson, outputPath
+        ).toString()
+    }
+
     data class PythonRunResult(val output: String, val plotPath: String?)
 
     fun executePython(context: Context, code: String): PythonRunResult {
