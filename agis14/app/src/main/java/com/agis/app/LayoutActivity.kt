@@ -41,7 +41,7 @@ class LayoutActivity : Activity() {
         }
         val ribbonScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            fillViewport = true
+            isFillViewport = true
         }
         val ribbonContent = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
