@@ -510,13 +510,38 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     "Classic" -> { c.drawRect(e.x, e.y, e.x + e.w, e.y + e.h, line); c.drawLine(e.x, e.y + 34, e.x + e.w, e.y + 34, line) }
                 }
                 c.drawText(if (e.text.isBlank()) "Legend" else e.text, e.x + 8, e.y + 22, textPaint)
-                val labels = listOf("Elevation", "Rivers", "Roads", "Boundary")
-                labels.forEachIndexed { i, label ->
-                    val yy = e.y + 54 + i * 30f
-                    if (yy < e.y + e.h - 4) {
-                        c.drawRect(e.x + 10, yy - 11, e.x + 27, yy + 4, paint(listOf("#8CA5B8", "#368FC1", "#D18A45", "#64A77B")[i]))
-                        c.drawText(label, e.x + 35, yy + 2, textPaint.apply { textSize = e.fontSize.coerceAtMost(15f) })
+                // Build the legend from the live layer snapshot, not placeholder labels.
+                val legendEntries = buildList {
+                    LayoutSession.rasters.filter { it.visible }.forEach { raster ->
+                        add(raster.name to (raster.customColorRamp.getOrNull(2) ?: "#8CA5B8"))
                     }
+                    LayoutSession.vectors.filter { it.visible }.forEach { layer ->
+                        val style = layer.symbology
+                        val swatch = when (layer.geometryType.lowercase()) {
+                            "point", "multipoint" -> style.pointColor
+                            "linestring", "multilinestring" -> style.lineColor
+                            else -> style.fillColor
+                        }
+                        add(layer.name to swatch)
+                    }
+                }
+                val rowHeight = ((e.h - 42f) / legendEntries.size.coerceAtLeast(1)).coerceIn(18f, 30f)
+                legendEntries.forEachIndexed { i, entry ->
+                    val yy = e.y + 42f + i * rowHeight
+                    if (yy + rowHeight <= e.y + e.h + 1f) {
+                        c.drawRect(e.x + 10, yy + 3, e.x + 27, yy + rowHeight - 3, paint(entry.second))
+                        val labelPaint = Paint(textPaint).apply { textSize = e.fontSize.coerceAtMost(15f) }
+                        val maxTextWidth = (e.w - 43f).coerceAtLeast(20f)
+                        val label = if (labelPaint.measureText(entry.first) > maxTextWidth) {
+                            var clipped = entry.first
+                            while (clipped.isNotEmpty() && labelPaint.measureText("$clipped…") > maxTextWidth) clipped = clipped.dropLast(1)
+                            "$clipped…"
+                        } else entry.first
+                        c.drawText(label, e.x + 35, yy + rowHeight * 0.72f, labelPaint)
+                    }
+                }
+                if (legendEntries.isEmpty()) {
+                    c.drawText("No visible layers", e.x + 10, e.y + 55, textPaint)
                 }
             }
             "North Arrow" -> {
@@ -817,10 +842,16 @@ val gridPaint = paint(frame.lineColor, Paint.Style.STROKE, 0.8f).apply { alpha =
         val y = (event.y - offsetY) / scale
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val current = selectedItem
-                resizing = current != null && x >= current.x + current.w - handleSize && y >= current.y + current.h - handleSize
                 val hit = items.lastOrNull { x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h }
-                if (hit != null) select(hit) else if (current == null || !resizing) select(null)
+                if (hit != null) {
+                    select(hit)
+                    // Detect the resize handle on the newly hit item (not the previously selected one).
+                    val handle = (handleSize / scale).coerceAtLeast(22f)
+                    resizing = x >= hit.x + hit.w - handle && y >= hit.y + hit.h - handle
+                } else {
+                    select(null)
+                    resizing = false
+                }
                 lastX = x; lastY = y
                 return true
             }
