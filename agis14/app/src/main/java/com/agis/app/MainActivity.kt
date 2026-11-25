@@ -4094,7 +4094,8 @@ class MainActivity : Activity() {
         } else null
         if (weightedOverlay) {
             label("INPUT RASTERS • SELECT MULTIPLE")
-            val chooseRasters = smallButton("Choose rasters (0 selected)") {
+            lateinit var chooseRasters: TextView
+            chooseRasters = smallButton("Choose rasters (0 selected)") {
                 val checked = BooleanArray(rasterChoices.size) { i -> selectedWeightedRasters.any { it.id == rasterChoices[i].id } }
                 AlertDialog.Builder(this).setTitle("Weighted Overlay • Input rasters")
                     .setMultiChoiceItems(rasterChoices.map { it.name }.toTypedArray(), checked) { _, which, isChecked ->
@@ -4197,7 +4198,7 @@ class MainActivity : Activity() {
                     val to = opts.optString("to", "5").toDoubleOrNull()
                     val by = opts.optString("by", "1").toDoubleOrNull()
                     val outputClasses = opts.optString("output_classes", "5").toIntOrNull()
-                    if (from == null || to == null || by == null || by <= 0 || to < from || outputClasses !in 2..255) {
+                    if (from == null || to == null || by == null || by <= 0 || to < from || outputClasses == null || outputClasses !in 2..255) {
                         message("Check From, To, By and output_classes (2–255)"); return@setOnClickListener
                     }
                     val expectedCount = kotlin.math.floor((to - from) / by + 1e-8).toInt() + 1
