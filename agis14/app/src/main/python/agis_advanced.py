@@ -924,6 +924,71 @@ def convert_dataset(input_path, output_path, driver_name, layer_name="aGIS_Outpu
     return {"kind":"file","path":output_path,"driver":driver_name}
 
 
+
+def excel_conversion(input_file, output_path, sheet=0):
+    import pandas as pd
+    frame = pd.read_excel(input_file, sheet_name=sheet, engine="openpyxl")
+    frame.to_csv(output_path, index=False, encoding="utf-8-sig")
+    return {"kind":"file","path":output_path,"rows":int(len(frame)),"columns":list(frame.columns),"format":"CSV"}
+
+
+def cad_conversion(input_file, output_path):
+    from osgeo import gdal
+    source = gdal.OpenEx(input_file, gdal.OF_VECTOR | gdal.OF_READONLY)
+    if source is None:
+        raise ValueError("The selected CAD file is not readable by the installed OGR CAD driver.")
+    if gdal.GetDriverByName("GPKG") is None:
+        raise RuntimeError("GeoPackage output driver is unavailable.")
+    result = gdal.VectorTranslate(output_path, source, format="GPKG")
+    if result is None:
+        raise RuntimeError("CAD to GeoPackage conversion failed.")
+    layers = [result.GetLayerByIndex(i).GetName() for i in range(result.GetLayerCount())]
+    result = None
+    source = None
+    return {"kind":"file","path":output_path,"layers":layers,"format":"GeoPackage"}
+
+
+def las_processing(input_file, output_path="", operation="inspect"):
+    from osgeo import gdal, ogr
+    source = gdal.OpenEx(input_file, gdal.OF_VECTOR | gdal.OF_RASTER | gdal.OF_READONLY)
+    if source is None:
+        available = las_capabilities().get("rows", [])
+        raise RuntimeError("The installed GDAL/OGR build cannot open this LAS/LAZ file. Detected point-cloud drivers: " +
+                           (", ".join(x.get("driver","") for x in available) or "none"))
+    info = {"kind":"table","title":"LAS/LAZ dataset information","rows":[]}
+    if hasattr(source, "GetLayerCount") and source.GetLayerCount() > 0:
+        for i in range(source.GetLayerCount()):
+            layer = source.GetLayerByIndex(i)
+            info["rows"].append({"layer":layer.GetName(),"features":layer.GetFeatureCount(),
+                                 "geometry_type":ogr.GeometryTypeToName(layer.GetGeomType())})
+        if output_path:
+            target = gdal.VectorTranslate(output_path, source, format="GPKG")
+            if target is None: raise RuntimeError("LAS/LAZ to GeoPackage conversion failed.")
+            target = None
+            return {"kind":"file","path":output_path,"format":"GeoPackage"}
+    else:
+        info["rows"].append({"width":source.RasterXSize,"height":source.RasterYSize,
+                             "bands":source.RasterCount,"driver":source.GetDriver().ShortName})
+    source = None
+    return info
+
+
+def vector_to_cad(input_geojson, output_path):
+    from osgeo import gdal
+    temporary = os.path.join(tempfile.gettempdir(), "agis_export_" + str(abs(hash(input_geojson))) + ".geojson")
+    with open(temporary, "w", encoding="utf-8") as stream:
+        stream.write(json.dumps(_fc(input_geojson)))
+    source = gdal.OpenEx(temporary, gdal.OF_VECTOR | gdal.OF_READONLY)
+    if source is None: raise ValueError("Could not stage vector input for CAD export.")
+    driver = gdal.GetDriverByName("DXF")
+    if driver is None: raise RuntimeError("The installed GDAL/OGR build has no DXF CAD export driver.")
+    result = gdal.VectorTranslate(output_path, source, format="DXF")
+    source = None
+    if result is None: raise RuntimeError("Vector to DXF conversion failed.")
+    result = None
+    return {"kind":"file","path":output_path,"format":"DXF"}
+
+
 def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
                       second_raster_path="", options_json="{}", output_path=""):
     """One entry point used by Kotlin. Returns a JSON object string."""
@@ -963,10 +1028,14 @@ def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
         result=raster_to_polyline(raster_path,output_path,float(options.get("interval",10)))
     elif key=="driver capabilities":
         result=las_capabilities()
-    elif key in ("import cad","import las/laz","excel to table"):
-        result=convert_dataset(options.get("input_file",""),output_path,options.get("driver","DXF"))
-    elif key in ("export cad","export las/laz","vector to cad"):
-        result=convert_dataset(options.get("input_file",""),output_path,options.get("driver","DXF"))
+    elif key == "excel to table":
+        result=excel_conversion(options.get("input_file",""),output_path,int(options.get("sheet",0)))
+    elif key == "cad conversion":
+        result=cad_conversion(options.get("input_file",""),output_path)
+    elif key == "las/laz processing":
+        result=las_processing(options.get("input_file",""),output_path,options.get("operation","inspect"))
+    elif key in ("export cad","vector to cad"):
+        result=vector_to_cad(input_geojson,output_path)
     else:
         raise ValueError("Tool is not implemented: "+str(tool))
     return json.dumps(result,allow_nan=False)
