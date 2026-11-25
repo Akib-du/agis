@@ -1294,6 +1294,35 @@ def vector_to_cad(input_geojson, output_path):
     return {"kind":"file","path":output_path,"format":"DXF"}
 
 
+def weighted_overlay(first_path, second_path, output_path, options=None):
+    """Weighted sum of two aligned rasters; weights are normalized to 1."""
+    import rasterio
+    options = options or {}
+    weights = [float(options.get("weight1", 50)), float(options.get("weight2", 50))]
+    if any(w < 0 for w in weights) or sum(weights) <= 0:
+        raise ValueError("Overlay weights must be non-negative and at least one must be positive.")
+    weights = [w / sum(weights) for w in weights]
+    with rasterio.open(first_path) as a, rasterio.open(second_path) as b:
+        if a.crs != b.crs or a.transform != b.transform or a.width != b.width or a.height != b.height:
+            raise ValueError("Weighted Overlay inputs must have identical CRS, extent, dimensions and cell alignment. Reproject/resample them first.")
+        av = a.read(1).astype("float64")
+        bv = b.read(1).astype("float64")
+        valid = np.isfinite(av) & np.isfinite(bv)
+        if a.nodata is not None:
+            valid &= av != a.nodata
+        if b.nodata is not None:
+            valid &= bv != b.nodata
+        out = np.full(av.shape, np.nan, dtype="float32")
+        out[valid] = (av[valid] * weights[0] + bv[valid] * weights[1]).astype("float32")
+        profile = a.profile.copy()
+        profile.update(driver="GTiff", count=1, dtype="float32", nodata=np.nan,
+                       compress="deflate")
+        with rasterio.open(output_path, "w", **profile) as dst:
+            dst.write(out, 1)
+    return {"kind": "raster", "path": output_path, "weights": weights,
+            "message": "Weighted sum completed; input rasters were not reclassified."}
+
+
 def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
                       second_raster_path="", options_json="{}", output_path=""):
     """One entry point used by Kotlin. Returns a JSON object string."""
@@ -1315,7 +1344,9 @@ def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
         "route", "shortest path", "closest facility", "service area",
         "od cost matrix", "location-allocation", "location allocation"
     }
-    if key in raster_ops:
+    if key == "weighted overlay":
+        result = weighted_overlay(raster_path, second_raster_path, output_path, options)
+    elif key in raster_ops:
         result = hydrology(raster_path, output_path, key, options)
     elif key in ("distance accumulation", "euclidean distance", "euclidean", "cost distance"):
         result = distance_analysis(raster_path, output_path, key, second_raster_path or None, options)
