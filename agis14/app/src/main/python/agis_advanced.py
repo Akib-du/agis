@@ -1,0 +1,984 @@
+"""Advanced GIS algorithms for aGIS Mobile.
+
+The module intentionally uses the GDAL/OGR, Rasterio and NumPy components
+already shipped by aGIS. Operations return GeoJSON, raster files, or tables.
+"""
+import csv
+import heapq
+import json
+import math
+import os
+import tempfile
+import numpy as np
+
+
+def _loads(value):
+    return json.loads(value) if isinstance(value, str) else (value or {})
+
+
+def _fc(value):
+    obj = _loads(value)
+    if obj.get("type") == "Feature":
+        return {"type": "FeatureCollection", "features": [obj.get("features", obj)]}
+    if obj.get("type") != "FeatureCollection":
+        raise ValueError("Input must be a GeoJSON FeatureCollection.")
+    return obj
+
+
+def _feature(geometry, properties=None, fid=None):
+    item = {"type": "Feature", "geometry": geometry, "properties": properties or {}}
+    if fid is not None:
+        item["id"] = str(fid)
+    return item
+
+
+def _collection(features, crs=None):
+    result = {"type": "FeatureCollection", "features": features}
+    if crs:
+        result["aGIS_crs"] = crs
+    return result
+
+
+def _ogr_geometry(geometry):
+    from osgeo import ogr
+    return ogr.CreateGeometryFromJson(json.dumps(geometry))
+
+
+def _point_features(fc):
+    result = []
+    for feature in fc.get("features", []):
+        geom = feature.get("geometry") or {}
+        kind = geom.get("type")
+        coords = geom.get("coordinates")
+        if kind == "Point" and coords:
+            result.append((float(coords[0]), float(coords[1]), feature.get("properties") or {}))
+        elif kind == "MultiPoint" and coords:
+            result.extend((float(p[0]), float(p[1]), feature.get("properties") or {}) for p in coords)
+    if not result:
+        raise ValueError("The selected layer must contain point or multipoint features.")
+    return result
+
+
+def _save_raster(array, reference, output_path, dtype=None, nodata=None, transform=None):
+    import rasterio
+    profile = reference.profile.copy()
+    profile.update(driver="GTiff", count=1, compress="deflate", tiled=True)
+    if dtype:
+        profile["dtype"] = dtype
+    else:
+        profile["dtype"] = str(array.dtype)
+    if nodata is not None:
+        profile["nodata"] = nodata
+    if transform is not None:
+        profile["transform"] = transform
+    profile["height"], profile["width"] = array.shape
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    with rasterio.open(output_path, "w", **profile) as dst:
+        dst.write(array.astype(profile["dtype"]), 1)
+    return output_path
+
+
+def _raster_read(path):
+    import rasterio
+    src = rasterio.open(path)
+    data = src.read(1).astype("float64")
+    valid = np.isfinite(data)
+    if src.nodata is not None:
+        valid &= data != src.nodata
+    return src, data, valid
+
+
+def _priority_fill(elevation, valid):
+    """Priority-Flood sink filling. Returns a filled Float64 DEM."""
+    h, w = elevation.shape
+    if h * w > 4_000_000:
+        raise ValueError("Hydrology is limited to 4 million cells per run on mobile. Clip the DEM first.")
+    filled = elevation.copy()
+    seen = np.zeros((h, w), dtype=bool)
+    heap = []
+    for r in range(h):
+        for c in (0, w - 1):
+            if valid[r, c] and not seen[r, c]:
+                seen[r, c] = True
+                heapq.heappush(heap, (filled[r, c], r, c))
+    for c in range(w):
+        for r in (0, h - 1):
+            if valid[r, c] and not seen[r, c]:
+                seen[r, c] = True
+                heapq.heappush(heap, (filled[r, c], r, c))
+    offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+    while heap:
+        level, r, c = heapq.heappop(heap)
+        for dr, dc in offsets:
+            rr, cc = r + dr, c + dc
+            if rr < 0 or cc < 0 or rr >= h or cc >= w or seen[rr, cc] or not valid[rr, cc]:
+                continue
+            seen[rr, cc] = True
+            filled[rr, cc] = max(filled[rr, cc], level)
+            heapq.heappush(heap, (filled[rr, cc], rr, cc))
+    return filled
+
+
+_D8 = [(-1, 0, 64), (-1, 1, 128), (0, 1, 1), (1, 1, 2),
+       (1, 0, 4), (1, -1, 8), (0, -1, 16), (-1, -1, 32)]
+
+
+def _flow_graph(dem, valid, xres, yres):
+    h, w = dem.shape
+    direction = np.zeros((h, w), dtype=np.uint8)
+    downstream = np.full((h, w), -1, dtype=np.int64)
+    indegree = np.zeros(h * w, dtype=np.int32)
+    for r in range(h):
+        for c in range(w):
+            if not valid[r, c]:
+                continue
+            best_slope, best_index, best_code = 0.0, -1, 0
+            for dr, dc, code in _D8:
+                rr, cc = r + dr, c + dc
+                if rr < 0 or cc < 0 or rr >= h or cc >= w or not valid[rr, cc]:
+                    continue
+                distance = math.hypot(dc * xres, dr * yres)
+                slope = (dem[r, c] - dem[rr, cc]) / max(distance, 1e-12)
+                if slope > best_slope:
+                    best_slope = slope
+                    best_index = rr * w + cc
+                    best_code = code
+            direction[r, c] = best_code
+            downstream[r, c] = best_index
+            if best_index >= 0:
+                indegree[best_index] += 1
+    queue = [i for i in range(h * w) if indegree[i] == 0 and valid.flat[i]]
+    heapq.heapify(queue)
+    order = []
+    while queue:
+        index = heapq.heappop(queue)
+        order.append(index)
+        target = downstream.flat[index]
+        if target >= 0:
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                heapq.heappush(queue, int(target))
+    return direction, downstream, order
+
+
+def hydrology(input_path, output_path, operation="flow accumulation", options=None):
+    import rasterio
+    options = options or {}
+    src, data, valid = _raster_read(input_path)
+    try:
+        if not np.any(valid):
+            raise ValueError("The DEM contains no valid elevation cells.")
+        operation = operation.strip().lower()
+        if operation in ("fill", "fill sinks", "fill depressions"):
+            result = _priority_fill(data, valid)
+            nodata = src.nodata if src.nodata is not None else -9999.0
+            result[~valid] = nodata
+            _save_raster(result, src, output_path, "float32", nodata)
+            return {"kind": "raster", "path": output_path, "algorithm": "Priority-Flood sink fill"}
+        filled = _priority_fill(data, valid)
+        xres, yres = abs(src.transform.a), abs(src.transform.e)
+        direction, downstream, topo = _flow_graph(filled, valid, xres, yres)
+        if operation in ("flow direction", "flow direction d8", "d8"):
+            result = direction.astype("uint8")
+            result[~valid] = 0
+        else:
+            accumulation = np.zeros(data.size, dtype="float64")
+            accumulation[valid.ravel()] = 1.0
+            if operation in ("stream order", "strahler order"):
+                stream = np.zeros(data.size, dtype="uint16")
+                stream[valid.ravel()] = 1
+                max_order = np.zeros(data.size, dtype="uint16")
+                max_count = np.zeros(data.size, dtype="uint8")
+                for index in topo:
+                    target = downstream[index]
+                    if target >= 0:
+                        if stream[index] > max_order[target]:
+                            max_order[target] = stream[index]
+                            max_count[target] = 1
+                        elif stream[index] == max_order[target]:
+                            max_count[target] = min(255, int(max_count[target]) + 1)
+                        stream[target] = max_order[target] + (1 if max_count[target] >= 2 else 0)
+                result = stream.reshape(data.shape)
+            elif operation in ("watershed", "basin"):
+                x, y = float(options.get("x", 0)), float(options.get("y", 0))
+                row, col = src.index(x, y)
+                if row < 0 or col < 0 or row >= data.shape[0] or col >= data.shape[1]:
+                    raise ValueError("Pour point is outside the DEM extent.")
+                seed = row * data.shape[1] + col
+                reverse = [[] for _ in range(data.size)]
+                for i, target in enumerate(downstream):
+                    if target >= 0:
+                        reverse[int(target)].append(i)
+                selected = np.zeros(data.size, dtype=np.uint8)
+                queue = [seed]
+                selected[seed] = 1
+                while queue:
+                    current = queue.pop()
+                    for upstream in reverse[current]:
+                        if not selected[upstream]:
+                            selected[upstream] = 1
+                            queue.append(upstream)
+                result = selected.reshape(data.shape)
+            else:
+                for index in topo:
+                    target = downstream[index]
+                    if target >= 0:
+                        accumulation[target] += accumulation[index]
+                result = accumulation.reshape(data.shape)
+        nodata = src.nodata if src.nodata is not None else 0
+        if result.dtype.kind == "f":
+            result = result.astype("float32")
+        result[~valid] = nodata
+        _save_raster(result, src, output_path, str(result.dtype), nodata)
+        return {"kind": "raster", "path": output_path, "algorithm": operation}
+    finally:
+        src.close()
+
+
+def distance_analysis(source_path, output_path, operation="distance accumulation",
+                      cost_path=None, options=None):
+    from osgeo import gdal
+    options = options or {}
+    if operation.lower() in ("distance accumulation", "euclidean distance", "euclidean"):
+        source = gdal.Open(source_path, gdal.GA_ReadOnly)
+        if source is None:
+            raise ValueError("Cannot open source raster.")
+        mem = gdal.GetDriverByName("MEM").Create("", source.RasterXSize, source.RasterYSize, 1, gdal.GDT_Byte)
+        mem.SetGeoTransform(source.GetGeoTransform())
+        mem.SetProjection(source.GetProjection())
+        values = source.GetRasterBand(1).ReadAsArray()
+        mask = np.isfinite(values) & (values != (source.GetRasterBand(1).GetNoDataValue() or -999999)) & (values != 0)
+        mem.GetRasterBand(1).WriteArray(mask.astype("uint8"))
+        result = gdal.GetDriverByName("GTiff").CreateCopy(output_path, mem, options=["COMPRESS=DEFLATE"])
+        outband = result.GetRasterBand(1)
+        gdal.ComputeProximity(mem.GetRasterBand(1), outband, ["DISTUNITS=GEO", "VALUES=1"])
+        result.FlushCache()
+        result = None; mem = None; source = None
+        return {"kind": "raster", "path": output_path, "algorithm": "GDAL Euclidean proximity"}
+    if not cost_path:
+        raise ValueError("Cost Distance requires a source raster and a separate friction/cost raster.")
+    import rasterio
+    src, source_values, source_valid = _raster_read(source_path)
+    cost = rasterio.open(cost_path)
+    try:
+        if src.width != cost.width or src.height != cost.height or src.transform != cost.transform or src.crs != cost.crs:
+            raise ValueError("Source and cost rasters must share the same grid and CRS. Resample first.")
+        friction = cost.read(1).astype("float64")
+        valid = source_valid & np.isfinite(friction)
+        if cost.nodata is not None:
+            valid &= friction != cost.nodata
+        friction[~valid] = np.nan
+        if src.width * src.height > 2_000_000:
+            raise ValueError("Cost Distance is limited to 2 million cells per run on mobile.")
+        h, w = source_values.shape
+        dist = np.full((h, w), np.inf, dtype="float64")
+        heap = []
+        seeds = valid & (source_values != 0)
+        if not np.any(seeds):
+            raise ValueError("Source raster must contain non-zero source cells.")
+        for r, c in zip(*np.where(seeds)):
+            dist[r, c] = 0.0
+            heapq.heappush(heap, (0.0, int(r), int(c)))
+        xres, yres = abs(src.transform.a), abs(src.transform.e)
+        offsets = [(-1,0,yres), (1,0,yres), (0,-1,xres), (0,1,xres),
+                   (-1,-1,math.hypot(xres,yres)), (-1,1,math.hypot(xres,yres)),
+                   (1,-1,math.hypot(xres,yres)), (1,1,math.hypot(xres,yres))]
+        while heap:
+            current, r, c = heapq.heappop(heap)
+            if current != dist[r, c]:
+                continue
+            for dr, dc, length in offsets:
+                rr, cc = r + dr, c + dc
+                if rr < 0 or cc < 0 or rr >= h or cc >= w or not valid[rr, cc]:
+                    continue
+                candidate = current + length * (friction[r, c] + friction[rr, cc]) * 0.5
+                if candidate < dist[rr, cc]:
+                    dist[rr, cc] = candidate
+                    heapq.heappush(heap, (candidate, rr, cc))
+        dist[~valid | ~np.isfinite(dist)] = -9999.0
+        _save_raster(dist.astype("float32"), src, output_path, "float32", -9999.0)
+        return {"kind": "raster", "path": output_path, "algorithm": "8-neighbour accumulated cost"}
+    finally:
+        src.close(); cost.close()
+
+
+def interpolation(points_geojson, output_path, method="IDW", field="", options=None):
+    import rasterio
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform
+    options = options or {}
+    points = _point_features(_fc(points_geojson))
+    values = np.asarray([float(p[2].get(field)) for p in points if p[2].get(field) not in (None, "")], dtype="float64")
+    points = [p for p in points if p[2].get(field) not in (None, "")]
+    if len(points) < 3:
+        raise ValueError("Interpolation requires at least three point features with numeric values.")
+    try:
+        xs = np.asarray([p[0] for p in points], dtype="float64")
+        ys = np.asarray([p[1] for p in points], dtype="float64")
+        values = np.asarray([float(p[2][field]) for p in points], dtype="float64")
+    except Exception:
+        raise ValueError("The selected interpolation field must contain numeric values.")
+    target_crs = options.get("crs", "EPSG:4326")
+    if target_crs != "EPSG:4326":
+        xs, ys = transform("EPSG:4326", target_crs, xs.tolist(), ys.tolist())
+        xs, ys = np.asarray(xs), np.asarray(ys)
+    cell = max(1e-9, float(options.get("cell_size", 0.01)))
+    buffer = float(options.get("buffer", cell * 2))
+    left, right = float(xs.min()-buffer), float(xs.max()+buffer)
+    bottom, top = float(ys.min()-buffer), float(ys.max()+buffer)
+    width = max(2, min(4096, int(math.ceil((right-left)/cell))))
+    height = max(2, min(4096, int(math.ceil((top-bottom)/cell))))
+    xcoords = left + (np.arange(width) + 0.5) * cell
+    ycoords = top - (np.arange(height) + 0.5) * cell
+    method = method.lower()
+    power = float(options.get("power", 2.0))
+    output = np.full((height, width), np.nan, dtype="float32")
+    if method in ("kriging", "ordinary kriging"):
+        xx, yy = np.meshgrid(xs, ys)
+        d = np.sqrt((xx-xs[:,None])**2+(yy-ys[:,None])**2)
+        sill = float(np.var(values)) or 1.0
+        range_v = float(options.get("range", max(right-left, top-bottom, cell)))
+        cov = sill * np.exp(-d/max(range_v, cell))
+        matrix = np.zeros((len(xs)+1, len(xs)+1), dtype="float64")
+        matrix[:-1,:-1] = cov
+        matrix[:-1,-1] = 1; matrix[-1,:-1] = 1
+        for r0 in range(0, height, 64):
+            for c0 in range(0, width, 64):
+                for r in range(r0, min(height,r0+64)):
+                    for c in range(c0, min(width,c0+64)):
+                        dd = np.sqrt((xs-xcoords[c])**2+(ys-ycoords[r])**2)
+                        rhs = np.r_[sill*np.exp(-dd/max(range_v,cell)),1.0]
+                        weights = np.linalg.lstsq(matrix, rhs, rcond=None)[0][:-1]
+                        output[r,c] = float(np.dot(weights, values))
+    else:
+        for r0 in range(0, height, 64):
+            gy, gx = np.meshgrid(ycoords[r0:min(height,r0+64)], xcoords)
+            grid = np.column_stack([gx.ravel(), gy.ravel()])
+            delta = grid[:,None,:] - np.column_stack([xs,ys])[None,:,:]
+            d2 = np.sum(delta*delta, axis=2)
+            nearest = np.argmin(d2, axis=1)
+            if method in ("nearest", "nearest neighbor"):
+                vals = values[nearest]
+            else:
+                exact = d2 < 1e-20
+                weights = 1.0 / np.maximum(d2, 1e-20) ** (power/2.0)
+                vals = (weights @ values) / np.maximum(weights.sum(axis=1), 1e-30)
+                rows, cols = np.where(exact)
+                if len(rows):
+                    vals[rows] = values[nearest[rows]]
+            output[r0:min(height,r0+64), :] = vals.reshape((-1,width))
+    transform_affine = from_origin(left, top, (right-left)/width, (top-bottom)/height)
+    profile = {"driver":"GTiff","height":height,"width":width,"count":1,"dtype":"float32",
+               "crs":target_crs,"transform":transform_affine,"nodata":-9999.0,"compress":"deflate"}
+    with rasterio.open(output_path,"w",**profile) as dst:
+        dst.write(np.nan_to_num(output,nan=-9999.0),1)
+        dst.set_band_description(1, method.upper()+"_"+field)
+    return {"kind":"raster","path":output_path,"method":method,"points":len(points)}
+
+
+def focal_statistics(input_path, output_path, stat="mean", window=3, block=False):
+    import rasterio
+    src, data, valid = _raster_read(input_path)
+    try:
+        size = max(1, int(window))
+        if size % 2 == 0:
+            size += 1
+        if size >  fifteen :=  fifteen if False else  fifteen:
+            pass
+    finally:
+        src.close()
+
+
+def focal_block(input_path, output_path, stat="mean", window=3, block=False):
+    import rasterio
+    src, data, valid = _raster_read(input_path)
+    try:
+        size = max(1, int(window))
+        if size % 2 == 0:
+            size += 1
+        if size > 51:
+            raise ValueError("Window size must be 1–51.")
+        if block:
+            h = data.shape[0] // size
+            w = data.shape[1] // size
+            if not h or not w:
+                raise ValueError("Block size is larger than the raster.")
+            crop = data[:h*size, :w*size].reshape(h,size,w,size).transpose(0,2,1,3)
+            mask = valid[:h*size, :w*size].reshape(h,size,w,size).transpose(0,2,1,3)
+            masked = np.where(mask, crop, np.nan)
+            if stat == "sum": result = np.nansum(masked, axis=(2,3))
+            elif stat == "min": result = np.nanmin(masked, axis=(2,3))
+            elif stat == "max": result = np.nanmax(masked, axis=(2,3))
+            elif stat == "std": result = np.nanstd(masked, axis=(2,3))
+            else: result = np.nanmean(masked, axis=(2,3))
+            transform = src.transform * rasterio.Affine.scale(size, size)
+            out = np.nan_to_num(result, nan=-9999.0).astype("float32")
+            _save_raster(out, src, output_path, "float32", -9999.0, transform)
+        else:
+            pad = size // 2
+            padded = np.pad(np.where(valid,data,np.nan), pad, mode="edge")
+            result = np.full(data.shape, np.nan, dtype="float32")
+            for dr in range(size):
+                for dc in range(size):
+                    window_data = padded[dr:dr+data.shape[0], dc:dc+data.shape[1]]
+                    if stat == "sum": value = np.nan_to_num(window_data, nan=0.0)
+                    elif stat == "min": value = window_data
+                    elif stat == "max": value = window_data
+                    elif stat == "std": value = window_data
+                    else: value = window_data
+                    if dr == 0 and dc == 0:
+                        accumulator = value.copy() if stat in ("min","max") else np.zeros(data.shape,dtype="float64")
+                        if stat == "sum": accumulator += value
+                        elif stat in ("min","max"): pass
+                        else: accumulator += np.nan_to_num(value,nan=0.0)
+                        count = np.isfinite(value).astype("uint16")
+                        sumsq = np.nan_to_num(value,nan=0.0)**2
+                    else:
+                        if stat == "min": accumulator = np.fmin(accumulator, value)
+                        elif stat == "max": accumulator = np.fmax(accumulator, value)
+                        else: accumulator += np.nan_to_num(value,nan=0.0)
+                        count += np.isfinite(value).astype("uint16")
+                        sumsq += np.nan_to_num(value,nan=0.0)**2
+            if stat in ("mean", "majority"): result = accumulator / np.maximum(count,1)
+            elif stat == "std":
+                mean = accumulator / np.maximum(count,1)
+                result = np.sqrt(np.maximum(0.0, sumsq/np.maximum(count,1)-mean*mean))
+            elif stat == "sum": result = accumulator
+            else: result = accumulator
+            result[count == 0] = np.nan
+            _save_raster(np.nan_to_num(result,nan=-9999.0).astype("float32"), src, output_path, "float32", -9999.0)
+        return {"kind":"raster","path":output_path,"statistic":stat,"window":size,"block":block}
+    finally:
+        src.close()
+
+
+def zonal_statistics(raster_path, polygons_geojson, zone_field="", options=None):
+    import rasterio
+    from rasterio.features import geometry_mask
+    from rasterio.warp import transform_geom
+    options = options or {}
+    rows = []
+    with rasterio.open(raster_path) as src:
+        data = src.read(1).astype("float64")
+        for index, feature in enumerate(_fc(polygons_geojson).get("features", [])):
+            geom = feature.get("geometry")
+            if not geom:
+                continue
+            projected = transform_geom("EPSG:4326", src.crs, geom, precision=-1) if src.crs and src.crs.to_string() != "EPSG:4326" else geom
+            mask = geometry_mask([projected], out_shape=(src.height,src.width), transform=src.transform, invert=True)
+            mask &= np.isfinite(data)
+            if src.nodata is not None:
+                mask &= data != src.nodata
+            values = data[mask]
+            props = feature.get("properties") or {}
+            row = {"zone_id": props.get(zone_field, index+1) if zone_field else index+1,
+                   "count": int(values.size)}
+            if values.size:
+                row.update({"minimum":float(values.min()),"maximum":float(values.max()),
+                            "mean":float(values.mean()),"sum":float(values.sum()),
+                            "std":float(values.std()),"median":float(np.median(values))})
+            else:
+                row.update({k:None for k in ("minimum","maximum","mean","sum","std","median")})
+            rows.append(row)
+    if not rows:
+        raise ValueError("No polygon features found in the zone layer.")
+    return {"kind":"table","title":"Zonal Statistics","rows":rows}
+
+
+def viewshed(input_path, output_path, options=None):
+    from osgeo import gdal
+    options = options or {}
+    src = gdal.Open(input_path, gdal.GA_ReadOnly)
+    if src is None:
+        raise ValueError("Cannot open elevation raster.")
+    band = src.GetRasterBand(1)
+    transform = src.GetGeoTransform()
+    px, py = float(options.get("x",0)), float(options.get("y",0))
+    try:
+        result = gdal.ViewshedGenerate(band, "GTiff", output_path, ["COMPRESS=DEFLATE"],
+            px, py, float(options.get("observer_height",1.7)),
+            float(options.get("target_height",0.0)), 1, 0, 0, -9999,
+            0.85714, gdal.GVM_Edge, float(options.get("max_distance",0.0)))
+        if result is None:
+            raise RuntimeError("GDAL ViewshedGenerate returned no result. Check observer coordinates and GDAL viewshed support.")
+        result.FlushCache()
+        result = None; src = None
+        return {"kind":"raster","path":output_path,"algorithm":"GDAL viewshed"}
+    except AttributeError:
+        src = None
+        raise RuntimeError("This GDAL build does not expose ViewshedGenerate. Update the GDAL native/runtime package.")
+
+
+def line_of_sight(input_path, options=None):
+    import rasterio
+    from rasterio.sample import sample_gen
+    options = options or {}
+    start = (float(options["start_x"]), float(options["start_y"]))
+    end = (float(options["end_x"]), float(options["end_y"]))
+    observer_h = float(options.get("observer_height",1.7))
+    target_h = float(options.get("target_height",1.7))
+    samples = max(100, int(options.get("samples",500)))
+    with rasterio.open(input_path) as src:
+        xy = [(start[0]+(end[0]-start[0])*i/(samples-1),
+               start[1]+(end[1]-start[1])*i/(samples-1)) for i in range(samples)]
+        coords = xy
+        if src.crs and src.crs.to_string() != "EPSG:4326":
+            from rasterio.warp import transform
+            xx, yy = transform("EPSG:4326", src.crs, [p[0] for p in xy], [p[1] for p in xy])
+            coords = list(zip(xx,yy))
+        elevations = np.asarray([v[0] for v in src.sample(coords)],dtype="float64")
+        if src.nodata is not None:
+            elevations[elevations==src.nodata]=np.nan
+        if not np.any(np.isfinite(elevations)):
+            raise ValueError("Line of Sight path does not cross valid DEM cells.")
+        line_distance = np.linspace(0,1,samples)
+        terrain = elevations
+        ground_start = terrain[0]+observer_h
+        ground_end = terrain[-1]+target_h
+        ray = ground_start+(ground_end-ground_start)*line_distance
+        visible = True
+        for i in range(1,samples-1):
+            if np.isfinite(terrain[i]) and terrain[i] > ray[i]:
+                visible = False
+                break
+    return {"kind":"table","title":"Line of Sight","rows":[{"visible":visible,"samples":samples,
+            "start_elevation":float(terrain[0]),"end_elevation":float(terrain[-1]),
+            "observer_height":observer_h,"target_height":target_h}]}
+
+
+def spatial_statistics(geojson, tool, field, options=None):
+    options = options or {}
+    fc = _fc(geojson)
+    features = fc.get("features", [])
+    if len(features) < 3:
+        raise ValueError("Spatial statistics requires at least three features.")
+    values = np.asarray([float((f.get("properties") or {}).get(field)) for f in features],dtype="float64")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("The selected analysis field must be numeric and populated for every feature.")
+    from osgeo import ogr
+    geoms = [_ogr_geometry(f["geometry"]) for f in features]
+    centers = []
+    for g in geoms:
+        c = g.Centroid()
+        centers.append((c.GetX(),c.GetY()))
+    n = len(values)
+    dist = np.sqrt(((np.asarray(centers)[:,None,:]-np.asarray(centers)[None,:,:])**2).sum(axis=2))
+    weights = np.zeros((n,n),dtype="float64")
+    mode = str(options.get("weights","queen")).lower()
+    if mode == "distance":
+        positive = dist[dist>0]
+        threshold = float(options.get("threshold",np.median(positive) if len(positive) else 1))
+        weights = ((dist>0)&(dist<=threshold)).astype("float64")
+    else:
+        for i in range(n):
+            for j in range(i+1,n):
+                if geoms[i].Intersects(geoms[j]):
+                    weights[i,j]=weights[j,i]=1.0
+        if not np.any(weights):
+            for i in range(n):
+                nn = np.argsort(dist[i])[1:min(5,n)]
+                weights[i,nn]=1.0
+    weights = weights / np.maximum(weights.sum(axis=1,keepdims=True),1.0)
+    mean = float(values.mean())
+    z = values-mean
+    variance = float(np.sum(z*z)/n)
+    if variance == 0:
+        raise ValueError("The analysis field has no variation.")
+    tool = tool.lower()
+    if tool in ("global moran's i","global moran i","moran's i","morans i"):
+        s0 = float(weights.sum())
+        statistic = float(n/s0 * np.sum(weights*(z[:,None]*z[None,:])) / np.sum(z*z))
+        expected = -1.0/(n-1)
+        result = [{"statistic":"Global Moran's I","value":statistic,"expected_under_null":expected,
+                   "features":n,"spatial_weights":mode}]
+    elif tool in ("getis-ord gi*","getis ord gi*","gi*"):
+        # Standardized Getis-Ord Gi* z-score for each feature.
+        vals = np.asarray(values)
+        s = float(vals.std())
+        result = []
+        for i in range(n):
+            wi = weights[i].copy()
+            wi[i] = 1.0
+            sw = float(wi.sum())
+            sw2 = float(np.sum(wi*wi))
+            numerator = float(np.dot(wi,vals)-mean*sw)
+            denom = s*math.sqrt(max(1e-20,(n*sw2-sw*sw)/(n-1)))
+            result.append({"feature_id":features[i].get("id",i+1),"Gi_star_z":numerator/denom if denom else 0.0})
+    elif tool in ("local moran's i","local moran i","local morans i"):
+        result = []
+        m2 = float(np.sum(z*z)/n)
+        local = (z/m2) * (weights @ z)
+        for i,v in enumerate(local):
+            result.append({"feature_id":features[i].get("id",i+1),"local_moran_i":float(v),
+                           "lagged_z":float(weights[i]@z)})
+    elif tool in ("ols","ordinary least squares"):
+        fields = [s.strip() for s in str(options.get("predictors","")).split(",") if s.strip()]
+        if not fields:
+            fields = [k for k,v in (features[0].get("properties") or {}).items()
+                      if k != field and str(v).replace(".","",1).replace("-","",1).isdigit()]
+        if not fields:
+            raise ValueError("OLS requires one or more numeric predictor field names.")
+        X = np.column_stack([np.ones(n)] + [np.asarray([float((f.get("properties") or {})[k]) for f in features]) for k in fields])
+        beta = np.linalg.lstsq(X,values,rcond=None)[0]
+        pred = X@beta
+        residual = values-pred
+        r2 = 1-float(np.sum(residual**2))/max(float(np.sum(z*z)),1e-20)
+        dof=max(1,n-X.shape[1])
+        covariance=np.linalg.pinv(X.T@X)*(float(np.sum(residual**2))/dof)
+        result=[{"statistic":"OLS","dependent":field,"predictors":fields,"r_squared":r2,
+                 "adjusted_r_squared":1-(1-r2)*(n-1)/dof,
+                 "coefficients":{("Intercept" if i==0 else fields[i-1]):float(v) for i,v in enumerate(beta)},
+                 "standard_errors":[float(v) for v in np.sqrt(np.maximum(0,np.diag(covariance)))],
+                 "observations":n}]
+    elif tool in ("gwr","geographically weighted regression"):
+        fields = [s.strip() for s in str(options.get("predictors","")).split(",") if s.strip()]
+        if not fields:
+            raise ValueError("GWR requires numeric predictor field names (comma-separated).")
+        X = np.column_stack([np.ones(n)] + [np.asarray([float((f.get("properties") or {})[k]) for f in features]) for k in fields])
+        bandwidth = float(options.get("bandwidth",np.median(dist[dist>0])*2 if np.any(dist>0) else 1))
+        if bandwidth<=0: raise ValueError("GWR bandwidth must be positive.")
+        predictions=[]
+        for i in range(n):
+            w=np.exp(-0.5*(dist[i]/bandwidth)**2)
+            sw=np.sqrt(w)
+            beta=np.linalg.lstsq(X*sw[:,None],values*sw,rcond=None)[0]
+            predictions.append({"feature_id":features[i].get("id",i+1),
+                                "local_intercept":float(beta[0]),
+                                "local_coefficients":{fields[j]:float(beta[j+1]) for j in range(len(fields))}})
+        result=predictions
+    else:
+        raise ValueError("Unknown spatial statistics tool.")
+    return {"kind":"table","title":tool,"rows":result}
+
+
+def forest_feature_classification(geojson, target_field, predictor_fields):
+    fc = _fc(geojson)
+    fs = fc.get("features", [])
+    if len(fs)<8: raise ValueError("Forest-based classification requires at least 8 training features.")
+    fields=[x.strip() for x in predictor_fields.split(",") if x.strip()]
+    if not fields: raise ValueError("Enter numeric predictor fields separated by commas.")
+    X=np.asarray([[float((f.get("properties") or {})[k]) for k in fields] for f in fs],dtype="float64")
+    labels=[str((f.get("properties") or {}).get(target_field,"")) for f in fs]
+    if any(not x for x in labels): raise ValueError("Target class field has empty values.")
+    classes=sorted(set(labels)); y=np.asarray([classes.index(x) for x in labels],dtype="int32")
+    rng=np.random.default_rng(17); trees=[]; mtry=max(1,int(math.sqrt(len(fields))))
+    def build(x,t,depth):
+        counts=np.bincount(t,minlength=len(classes)); pred=int(np.argmax(counts))
+        if depth>=7 or len(t)<8 or np.count_nonzero(counts)<2: return (pred,)
+        parent=1-float(np.sum((counts/len(t))**2)); best=None; gain_best=0
+        for j in rng.choice(x.shape[1],mtry,replace=False):
+            lo,hi=float(x[:,j].min()),float(x[:,j].max())
+            if hi<=lo: continue
+            for cut in rng.choice(x[:,j],min(12,len(t)),replace=False):
+                left=x[:,j]<=cut; right=~left
+                if left.sum()<3 or right.sum()<3: continue
+                def gini(part):
+                    p=np.bincount(part,minlength=len(classes))/len(part)
+                    return 1-float(np.sum(p*p))
+                gain=parent-(left.sum()*gini(t[left])+right.sum()*gini(t[right]))/len(t)
+                if gain>gain_best: gain_best=gain; best=(int(j),float(cut),left,right)
+        if best is None:return (pred,)
+        j,cut,left,right=best
+        return (j,cut,build(x[left],t[left],depth+1),build(x[right],t[right],depth+1))
+    for _ in range(24):
+        ix=rng.integers(0,len(X),len(X)); trees.append(build(X[ix],y[ix],0))
+    def predict(row):
+        votes=np.zeros(len(classes),dtype="int32")
+        def walk(node):
+            if len(node)==1:return node[0]
+            return walk(node[2]) if row[node[0]]<=node[1] else walk(node[3])
+        for tree in trees:votes[walk(tree)]+=1
+        return int(np.argmax(votes))
+    out=[]
+    for i,f in enumerate(fs):
+        feature=json.loads(json.dumps(f))
+        feature.setdefault("properties",{})["RF_PRED"]=classes[predict(X[i])]
+        out.append(feature)
+    return {"kind":"vector","geojson":_collection(out,fc.get("aGIS_crs")),
+            "model":"NumPy CART Random Forest","trees":len(trees),"classes":classes}
+
+
+def _network_graph(network, cost_field=""):
+    fs=_fc(network).get("features",[])
+    nodes={}; coords=[]; adjacency=[]
+    def node_index(x,y):
+        key=(round(float(x),7),round(float(y),7))
+        if key not in nodes:
+            nodes[key]=len(coords); coords.append((float(x),float(y))); adjacency.append([])
+        return nodes[key]
+    for feature in fs:
+        geom=feature.get("geometry") or {}
+        kind=geom.get("type"); raw=geom.get("coordinates") or []
+        lines=[raw] if kind=="LineString" else raw if kind=="MultiLineString" else []
+        attrs=feature.get("properties") or {}
+        factor=float(attrs.get(cost_field,1)) if cost_field and attrs.get(cost_field) not in (None,"") else 1.0
+        for line in lines:
+            ids=[node_index(p[0],p[1]) for p in line]
+            for i in range(len(ids)-1):
+                a,b=ids[i],ids[i+1]
+                cost=math.hypot(coords[a][0]-coords[b][0],coords[a][1]-coords[b][1])*factor
+                adjacency[a].append((b,cost)); adjacency[b].append((a,cost))
+    if not coords: raise ValueError("Network Analyst requires a LineString or MultiLineString layer.")
+    return coords,adjacency
+
+
+def _snap(coords,xy):
+    return min(range(len(coords)),key=lambda i:(coords[i][0]-xy[0])**2+(coords[i][1]-xy[1])**2)
+
+
+def _dijkstra(coords,adj,source):
+    dist=[float("inf")]*len(coords); prev=[-1]*len(coords)
+    dist[source]=0; heap=[(0.0,source)]
+    while heap:
+        d,u=heapq.heappop(heap)
+        if d!=dist[u]:continue
+        for v,cost in adj[u]:
+            nd=d+cost
+            if nd<dist[v]:
+                dist[v]=nd;prev[v]=u;heapq.heappush(heap,(nd,v))
+    return dist,prev
+
+
+def _path(prev,target):
+    result=[]; current=target
+    while current>=0:
+        result.append(current);current=prev[current]
+    return result[::-1]
+
+
+def network_analysis(network, points_geojson=None, tool="route", options=None):
+    options=options or {}
+    cost_field=str(options.get("cost_field",""))
+    coords,adj=_network_graph(network,cost_field)
+    tool=tool.lower()
+    if tool in ("route","shortest path"):
+        start=(float(options["start_x"]),float(options["start_y"]))
+        end=(float(options["end_x"]),float(options["end_y"]))
+        a,b=_snap(coords,start),_snap(coords,end)
+        dist,prev=_dijkstra(coords,adj,a); path=_path(prev,b)
+        if not path or not math.isfinite(dist[b]):raise ValueError("No connected route found between the selected locations.")
+        line=[list(coords[i]) for i in path]
+        return {"kind":"vector","geojson":_collection([_feature({"type":"LineString","coordinates":line},{"cost":dist[b],"network":"shortest path"})])}
+    if tool in ("closest facility","closest facility analysis"):
+        if not points_geojson:raise ValueError("Select a point facility layer.")
+        targets=_point_features(_fc(points_geojson))
+        start=(float(options["start_x"]),float(options["start_y"]))
+        a=_snap(coords,start);dist,prev=_dijkstra(coords,adj,a)
+        best=None
+        for x,y,props in targets:
+            node=_snap(coords,(x,y))
+            if best is None or dist[node]<best[0]:best=(dist[node],node,props)
+        if best is None or not math.isfinite(best[0]):raise ValueError("No reachable facility found.")
+        path=_path(prev,best[1])
+        return {"kind":"vector","geojson":_collection([_feature({"type":"LineString","coordinates":[list(coords[i]) for i in path]},
+            {"cost":best[0],"facility":json.dumps(best[2])})])}
+    if tool in ("service area","service area analysis"):
+        start=(float(options["start_x"]),float(options["start_y"]))
+        limit=float(options.get("max_cost",1000))
+        a=_snap(coords,start);dist,prev=_dijkstra(coords,adj,a)
+        features=[]
+        for u,edges in enumerate(adj):
+            for v,cost in edges:
+                if u<v and dist[u]<=limit and dist[v]<=limit:
+                    features.append(_feature({"type":"LineString","coordinates":[list(coords[u]),list(coords[v])]},
+                                             {"from_cost":dist[u],"to_cost":dist[v]}))
+        return {"kind":"vector","geojson":_collection(features),"summary":{"reachable_nodes":sum(math.isfinite(d) and d<=limit for d in dist)}}
+    if tool in ("od cost matrix","od matrix"):
+        pts=_point_features(_fc(points_geojson or network))
+        rows=[]
+        for i,(x,y,_) in enumerate(pts):
+            source=_snap(coords,(x,y));dist,_=_dijkstra(coords,adj,source)
+            for j,(xx,yy,_) in enumerate(pts):
+                target=_snap(coords,(xx,yy))
+                rows.append({"origin_id":i+1,"destination_id":j+1,"network_cost":dist[target] if math.isfinite(dist[target]) else None})
+        return {"kind":"table","title":"OD Cost Matrix","rows":rows}
+    if tool in ("location-allocation","location allocation"):
+        if not points_geojson:raise ValueError("Select a demand point layer.")
+        demands=_point_features(_fc(points_geojson))
+        facility_text=str(options.get("facilities",""))
+        facilities=[]
+        for item in facility_text.split(";"):
+            if not item.strip():continue
+            xy=[float(v.strip()) for v in item.split(",")]
+            if len(xy)==2:facilities.append((xy[0],xy[1]))
+        if not facilities:raise ValueError("Enter facility coordinates as x,y;x,y in the parameters.")
+        p=max(1,min(len(facilities),int(options.get("facility_count",1))))
+        selected=[];remaining=list(range(len(demands)))
+        while len(selected)<p and remaining:
+            best=None
+            for fi,facility in enumerate(facilities):
+                if fi in selected:continue
+                node=_snap(coords,facility);dist,_=_dijkstra(coords,adj,node)
+                total=sum(min(_shortest_cost(coords,adj,demands[d][:2],facilities[s]) for s in selected+[fi]) for d in remaining)
+                if best is None or total<best[0]:best=(total,fi)
+            if best is None:break
+            selected.append(best[1])
+        rows=[]
+        for i,(x,y,props) in enumerate(demands):
+            choices=[(_shortest_cost(coords,adj,(x,y),facilities[j]),j) for j in selected]
+            cost,j=min(choices)
+            rows.append({"demand_id":i+1,"allocated_facility":j+1,"network_cost":cost})
+        return {"kind":"table","title":"Location Allocation","rows":rows}
+    raise ValueError("Unknown Network Analyst tool.")
+
+
+def _shortest_cost(coords,adj,start,end):
+    a,b=_snap(coords,start),_snap(coords,end)
+    dist,_=_dijkstra(coords,adj,a)
+    return dist[b]
+
+
+def _vector_management(geojson, tool, options=None):
+    from osgeo import ogr, osr
+    options=options or {}
+    fc=_fc(geojson);out=[]
+    tool=tool.lower()
+    for idx,feature in enumerate(fc.get("features",[])):
+        geom=_ogr_geometry(feature.get("geometry"))
+        if geom is None:continue
+        if tool=="repair geometry":
+            if hasattr(geom,"MakeValid"):geom=geom.MakeValid()
+            if geom is None:continue
+        elif tool in ("feature to point","feature-to-point"):
+            p=geom.PointOnSurface() if hasattr(geom,"PointOnSurface") else geom.Centroid()
+            geom=p
+        elif tool in ("feature to polygon","feature-to-polygon"):
+            if geom.GetGeometryName().upper() not in ("LINESTRING","MULTILINESTRING","MULTILINESTRING Z"):
+                continue
+        if geom is not None:
+            out.append(_feature(json.loads(geom.ExportToJson()),feature.get("properties") or {},feature.get("id",idx+1)))
+    if tool in ("feature to polygon","feature-to-polygon"):
+        coll=ogr.Geometry(ogr.wkbGeometryCollection)
+        for feature in fc.get("features",[]):
+            geom=_ogr_geometry(feature.get("geometry"))
+            if geom is not None and geom.GetGeometryName().upper() in ("LINESTRING","MULTILINESTRING"):
+                coll.AddGeometry(geom)
+        polygonized=coll.Polygonize()
+        out=[]
+        if polygonized:
+            for i in range(polygonized.GetGeometryCount()):
+                g=polygonized.GetGeometryRef(i)
+                out.append(_feature(json.loads(g.ExportToJson()),{"source":"polygonized lines"},i+1))
+    return {"kind":"vector","geojson":_collection(out,fc.get("aGIS_crs"))}
+
+
+def _make_tin(geojson, field=""):
+    from osgeo import ogr
+    pts=_point_features(_fc(geojson))
+    multipoint=ogr.Geometry(ogr.wkbMultiPoint)
+    for x,y,props in pts:
+        p=ogr.Geometry(ogr.wkbPoint);p.AddPoint_2D(x,y);multipoint.AddGeometry(p)
+    triangles=multipoint.DelaunayTriangulation(0.0,False)
+    if triangles is None:raise ValueError("GDAL could not triangulate the points. Need at least three non-collinear points.")
+    out=[]
+    for i in range(triangles.GetGeometryCount()):
+        g=triangles.GetGeometryRef(i)
+        out.append(_feature(json.loads(g.ExportToJson()),{"triangle_id":i+1},i+1))
+    return {"kind":"vector","geojson":_collection(out),"triangles":len(out)}
+
+
+def raster_to_point(input_path, maximum=100000):
+    import rasterio
+    with rasterio.open(input_path) as src:
+        data=src.read(1)
+        valid=np.isfinite(data)
+        if src.nodata is not None:valid &= data!=src.nodata
+        positions=np.argwhere(valid)
+        if len(positions)>maximum:
+            stride=int(math.ceil(len(positions)/maximum));positions=positions[::stride]
+        features=[]
+        for i,(r,c) in enumerate(positions):
+            x,y=src.transform*(c+0.5,r+0.5)
+            features.append(_feature({"type":"Point","coordinates":[float(x),float(y)]},
+                                     {"value":float(data[r,c])},i+1))
+        return {"kind":"vector","geojson":_collection(features,str(src.crs)),"point_count":len(features)}
+
+
+def raster_to_polyline(input_path, output_path, interval=10.0):
+    from osgeo import gdal, ogr, osr
+    src=gdal.Open(input_path,gdal.GA_ReadOnly)
+    if src is None:raise ValueError("Cannot open input raster.")
+    memory=ogr.GetDriverByName("Memory").CreateDataSource("contours")
+    srs=osr.SpatialReference();srs.ImportFromWkt(src.GetProjection())
+    layer=memory.CreateLayer("contours",srs,ogr.wkbLineString)
+    layer.CreateField(ogr.FieldDefn("elevation",ogr.OFTReal))
+    gdal.ContourGenerate(src.GetRasterBand(1),float(interval),0,[],0,0,layer,0,0)
+    features=[]
+    for i,f in enumerate(layer):
+        g=f.GetGeometryRef()
+        if g:features.append(_feature(json.loads(g.ExportToJson()),{"elevation":f.GetField("elevation")},i+1))
+    memory=None;src=None
+    return {"kind":"vector","geojson":_collection(features),"contours":len(features)}
+
+
+def las_capabilities():
+    from osgeo import gdal, ogr
+    names=[]
+    for i in range(gdal.GetDriverCount()):
+        name=gdal.GetDriver(i).ShortName
+        if name and any(token in name.upper() for token in ("LAS","LAZ","PDAL","DXF","XLSX")):names.append(name)
+    for i in range(ogr.GetDriverCount()):
+        name=ogr.GetDriver(i).GetName()
+        if name and any(token in name.upper() for token in ("LAS","LAZ","PDAL","DXF","XLSX")) and name not in names:names.append(name)
+    return {"kind":"table","title":"Installed point-cloud / CAD / spreadsheet drivers","rows":[{"driver":n} for n in names]}
+
+
+def convert_dataset(input_path, output_path, driver_name, layer_name="aGIS_Output"):
+    from osgeo import gdal, ogr
+    source=gdal.OpenEx(input_path,gdal.OF_VECTOR|gdal.OF_READONLY)
+    if source is None:source=gdal.OpenEx(input_path,gdal.OF_RASTER|gdal.OF_READONLY)
+    if source is None:raise ValueError("GDAL/OGR cannot read the selected input dataset.")
+    driver=ogr.GetDriverByName(driver_name) or gdal.GetDriverByName(driver_name)
+    if driver is None:raise ValueError("Required GDAL/OGR driver is not installed: "+driver_name)
+    result=gdal.VectorTranslate(output_path,source,format=driver_name)
+    if result is None:raise RuntimeError("GDAL conversion failed for driver "+driver_name)
+    result=None;source=None
+    return {"kind":"file","path":output_path,"driver":driver_name}
+
+
+def run_advanced_tool(tool, input_geojson="", second_geojson="", raster_path="",
+                      second_raster_path="", options_json="{}", output_path=""):
+    """One entry point used by Kotlin. Returns a JSON object string."""
+    options=_loads(options_json)
+    key=str(tool).strip().lower()
+    raster_ops={"fill","fill sinks","fill depressions","flow direction","flow direction d8",
+                "d8","flow accumulation","watershed","basin","stream order","strahler order"}
+    if key in raster_ops:
+        result=hydrology(raster_path,output_path,tool,options)
+    elif key in ("distance accumulation","euclidean distance","euclidean","cost distance"):
+        result=distance_analysis(raster_path,output_path,tool,second_raster_path or None,options)
+    elif key in ("interpolation","idw","inverse distance weighted","kriging","ordinary kriging","spline","nearest neighbor interpolation"):
+        method=options.get("method",tool if key!="interpolation" else "IDW")
+        result=interpolation(input_geojson,output_path,method,options.get("field",""),options)
+    elif key in ("focal statistics","block statistics"):
+        result=focal_block(raster_path,output_path,options.get("stat","mean"),int(options.get("window",3)),key=="block statistics")
+    elif key=="zonal statistics":
+        result=zonal_statistics(raster_path,input_geojson,options.get("field",""),options)
+    elif key=="viewshed":
+        result=viewshed(raster_path,output_path,options)
+    elif key=="line of sight":
+        result=line_of_sight(raster_path,options)
+    elif key in ("global moran's i","global moran i","getis-ord gi*","getis ord gi*","local moran's i","local moran i","ols","gwr"):
+        result=spatial_statistics(input_geojson,tool,options.get("field",""),options)
+    elif key in ("forest-based ml","forest based ml","forest classification"):
+        result=forest_feature_classification(input_geojson,options.get("target_field",""),options.get("predictors",""))
+    elif key in ("route","closest facility","service area","od cost matrix","location allocation"):
+        result=network_analysis(input_geojson,second_geojson,tool,options)
+    elif key in ("define projection","repair geometry","feature to point","feature to polygon"):
+        result=_vector_management(input_geojson,tool,options)
+        if key=="define projection":result["crs"]=options.get("crs","EPSG:4326")
+    elif key=="create tin":
+        result=_make_tin(input_geojson,options.get("field",""))
+    elif key=="raster to point":
+        result=raster_to_point(raster_path,int(options.get("maximum",100000)))
+    elif key in ("raster to polyline","contour to polyline"):
+        result=raster_to_polyline(raster_path,output_path,float(options.get("interval",10)))
+    elif key=="driver capabilities":
+        result=las_capabilities()
+    elif key in ("import cad","import las/laz","excel to table"):
+        result=convert_dataset(options.get("input_file",""),output_path,options.get("driver","DXF"))
+    elif key in ("export cad","export las/laz","vector to cad"):
+        result=convert_dataset(options.get("input_file",""),output_path,options.get("driver","DXF"))
+    else:
+        raise ValueError("Tool is not implemented: "+str(tool))
+    return json.dumps(result,allow_nan=False)
