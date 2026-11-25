@@ -4027,6 +4027,264 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun advancedProcessingDialog(toolName: String) {
+        val rasterTools = setOf("Fill", "Flow Direction", "Flow Accumulation", "Watershed", "Stream Order",
+            "Distance Accumulation", "Cost Distance", "Focal Statistics", "Block Statistics", "Viewshed",
+            "Line of Sight", "Zonal Statistics", "Raster To Point", "Raster To Polyline")
+        val networkTools = setOf("Route", "Closest Facility", "Service Area", "OD Cost Matrix", "Location-Allocation")
+        val needsRaster = toolName in rasterTools
+        val needsSecondVector = toolName in setOf("Closest Facility", "OD Cost Matrix", "Location-Allocation")
+        val needsSecondRaster = toolName == "Cost Distance"
+        if (needsRaster && rasters.none { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }) {
+            message("Load a readable source raster before running $toolName"); return
+        }
+        if (layers.isEmpty()) { message("Load a vector layer before running $toolName"); return }
+        if (needsSecondVector && layers.size < 2) { message("$toolName requires a second point layer"); return }
+        if (needsSecondRaster && rasters.count { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() } < 2) {
+            message("Cost Distance requires a source raster and a separate cost/friction raster"); return
+        }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        fun label(value: String) {
+            panel.addView(TextView(this).apply {
+                text = value.uppercase(Locale.ROOT); textSize = 10f; setTypeface(null, 1)
+                setTextColor(0xff799bb7.toInt()); setPadding(0, dp(9), 0, dp(4))
+            })
+        }
+        fun spinner(items: List<String>): Spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        }
+        label(if (toolName in networkTools) "NETWORK / INPUT VECTOR" else "INPUT VECTOR")
+        val vectorSpinner = spinner(layers.map { it.name })
+        panel.addView(vectorSpinner, LinearLayout.LayoutParams(-1, dp(46)))
+        val secondVectorSpinner = if (needsSecondVector) {
+            label(if (toolName == "Closest Facility") "FACILITY POINT LAYER" else "SECOND / DEMAND POINT LAYER")
+            spinner(layers.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
+        } else null
+        val rasterChoices = rasters.filter { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }
+        val rasterSpinner = if (needsRaster) {
+            label(if (toolName == "Zonal Statistics") "VALUE RASTER" else "INPUT RASTER / DEM")
+            spinner(rasterChoices.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
+        } else null
+        val secondRasterSpinner = if (needsSecondRaster) {
+            label("COST / FRICTION RASTER")
+            spinner(rasterChoices.map { it.name }).also { panel.addView(it, LinearLayout.LayoutParams(-1, dp(46))) }
+        } else null
+        label("NUMERIC FIELD (IF REQUIRED)")
+        val field = EditText(this).apply {
+            hint = "e.g. POPULATION or ELEVATION"; setSingleLine(true); textSize = 13f
+            setTextColor(uiText); setHintTextColor(uiMuted); setPadding(dp(8), dp(7), dp(8), dp(7))
+            setBackgroundColor(0xff304354.toInt())
+        }
+        panel.addView(field, LinearLayout.LayoutParams(-1, dp(44)))
+        label("TOOL PARAMETERS")
+        val parameterHint = when (toolName) {
+            "Watershed" -> "x=90.40; y=23.80"
+            "Viewshed" -> "x=90.40; y=23.80; observer_height=1.7; target_height=0; max_distance=0"
+            "Line of Sight" -> "start_x=90.40; start_y=23.80; end_x=90.50; end_y=23.90"
+            "Route" -> "start_x=90.40; start_y=23.80; end_x=90.50; end_y=23.90; cost_field=MINUTES"
+            "Closest Facility" -> "start_x=90.40; start_y=23.80; cost_field=MINUTES"
+            "Service Area" -> "start_x=90.40; start_y=23.80; max_cost=1000; cost_field=MINUTES"
+            "OD Cost Matrix" -> "cost_field=MINUTES"
+            "Location-Allocation" -> "facilities=90.40,23.80;90.50,23.90; facility_count=1; cost_field=MINUTES"
+            "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
+            "IDW Interpolation" -> "method=IDW; cell_size=0.01; power=2; buffer=0.02"
+            "Kriging Interpolation" -> "method=kriging; cell_size=0.01; range=1"
+            "Nearest Neighbor Interpolation" -> "method=nearest; cell_size=0.01; buffer=0.02"
+            "OLS", "GWR" -> "weights=queen; predictors=FIELD_A,FIELD_B; bandwidth=0.1"
+            "Forest-based ML" -> "target_field=CLASS; predictors=FIELD_A,FIELD_B"
+            "Define Projection" -> "crs=EPSG:32646"
+            "Raster To Polyline" -> "interval=10"
+            "Raster To Point" -> "maximum=100000"
+            "Zonal Statistics" -> "field=ZONE_ID"
+            else -> "cost_field=; stat=mean; window=3"
+        }
+        val parameters = EditText(this).apply {
+            hint = parameterHint; minLines = 2; maxLines = 4; textSize = 12f
+            setTextColor(uiText); setHintTextColor(uiMuted); typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(8), dp(7), dp(8), dp(7)); setBackgroundColor(0xff304354.toInt())
+        }
+        panel.addView(parameters, LinearLayout.LayoutParams(-1, dp(94)))
+        panel.addView(TextView(this).apply {
+            text = "Use semicolon-separated key=value pairs. Coordinates are longitude/latitude for geographic data. Raster outputs keep the source grid and CRS."
+            textSize = 10f; setTextColor(uiMuted); setPadding(0, dp(7), 0, dp(2))
+        })
+        val dialog = AlertDialog.Builder(this).setTitle("$toolName • Parameters")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Run", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val inputIndex = vectorSpinner.selectedItemPosition
+                val secondIndex = secondVectorSpinner?.selectedItemPosition ?: 0
+                val raster = rasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
+                val secondRaster = secondRasterSpinner?.let { rasterChoices.getOrNull(it.selectedItemPosition) }
+                if (needsRaster && raster == null) { message("Select an input raster"); return@setOnClickListener }
+                if (inputIndex !in layers.indices) { message("Select an input vector layer"); return@setOnClickListener }
+                if (needsSecondVector && (secondIndex !in layers.indices || secondIndex == inputIndex)) {
+                    message("Select a different second input layer"); return@setOnClickListener
+                }
+                if (needsSecondRaster && (secondRaster == null || secondRaster.sourcePath == raster?.sourcePath)) {
+                    message("Select a different cost raster"); return@setOnClickListener
+                }
+                val opts = JSONObject()
+                field.text.toString().trim().takeIf { it.isNotBlank() }?.let { value ->
+                    when (toolName) {
+                        "IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation",
+                        "Zonal Statistics", "Global Moran's I", "Getis-Ord Gi*", "Local Moran's I", "OLS", "GWR" ->
+                            opts.put("field", value)
+                        "Forest-based ML" -> opts.put("target_field", value)
+                    }
+                }
+                parameters.text.toString().split(";").forEach { token ->
+                    val p = token.trim(); val eq = p.indexOf('=')
+                    if (eq > 0) opts.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim())
+                }
+                if (toolName == "Define Projection" && !opts.has("crs")) opts.put("crs", "EPSG:4326")
+                if (toolName in setOf("IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation")) {
+                    opts.put("crs", layers[inputIndex].crs)
+                }
+                val ext = if (toolName == "Vector To CAD (DXF)") "dxf" else "tif"
+                val output = File(cacheDir, "agis_advanced_${System.currentTimeMillis()}.$ext")
+                val inputJson = GeoJson.encode(layers[inputIndex])
+                val secondJson = secondVectorSpinner?.let { GeoJson.encode(layers[secondIndex]) } ?: ""
+                val inputLayer = layers[inputIndex]
+                dialog.dismiss()
+                status.text = "$toolName running…"; showToolProgress("$toolName processing")
+                Thread {
+                    val result = runCatching {
+                        PythonEngine.advancedTool(this, toolName, inputJson, secondJson,
+                            raster?.sourcePath ?: "", secondRaster?.sourcePath ?: "", opts.toString(), output.absolutePath)
+                    }
+                    runOnUiThread {
+                        hideToolProgress()
+                        result.onSuccess { raw ->
+                            try {
+                                val payload = JSONObject(raw)
+                                when (payload.optString("kind")) {
+                                    "raster" -> {
+                                        val file = File(payload.getString("path"))
+                                        importRaster(file, file.nameWithoutExtension)
+                                        showAdvancedOutputSave(file, toolName, "image/tiff")
+                                        status.text = "$toolName completed • raster output added"
+                                    }
+                                    "vector" -> {
+                                        val layer = GeoJson.parse(payload.getString("geojson"), "${toolName.replace(' ', '_')}_Output")
+                                        layer.crs = payload.optString("crs", inputLayer.crs)
+                                        pushUndo(); layers.add(layer); active = layers.lastIndex
+                                        selectedLayer = -1; selectedFeature = -1
+                                        render(); refresh()
+                                        status.text = "$toolName completed • ${layer.features.size} output feature(s)"
+                                        message("$toolName completed\nOutput features: ${layer.features.size}")
+                                    }
+                                    "table" -> {
+                                        val rows = payload.optJSONArray("rows") ?: org.json.JSONArray()
+                                        val text = buildString {
+                                            append(payload.optString("title", toolName)).append("\nRows: ").append(rows.length()).append("\n\n")
+                                            for (i in 0 until minOf(rows.length(), 80)) append(rows.getJSONObject(i).toString()).append('\n')
+                                            if (rows.length() > 80) append("\nFirst 80 rows shown. Save CSV for complete results.")
+                                        }
+                                        val csv = File(cacheDir, "agis_${toolName.replace(Regex("[^A-Za-z0-9]"), "_")}_${System.currentTimeMillis()}.csv")
+                                        if (rows.length() > 0) {
+                                            val headers = rows.getJSONObject(0).keys().asSequence().toList()
+                                            csv.bufferedWriter().use { writer ->
+                                                writer.append(headers.joinToString(",")).append('\n')
+                                                for (i in 0 until rows.length()) {
+                                                    val obj = rows.getJSONObject(i)
+                                                    writer.append(headers.joinToString(",") { h ->
+                                                        val v = obj.opt(h)?.toString() ?: ""
+                                                        "\"" + v.replace("\"", "\"\"") + "\""
+                                                    }).append('\n')
+                                                }
+                                            }
+                                        }
+                                        val view = TextView(this).apply {
+                                            this.text = text; textSize = 11f; setTextColor(uiText)
+                                            setPadding(dp(12), dp(10), dp(12), dp(10)); typeface = android.graphics.Typeface.MONOSPACE
+                                        }
+                                        AlertDialog.Builder(this).setTitle("$toolName • Result")
+                                            .setView(ScrollView(this).apply { addView(view) })
+                                            .setPositiveButton("Save CSV") { _, _ -> showAdvancedOutputSave(csv, toolName, "text/csv") }
+                                            .setNegativeButton("Close", null).show()
+                                        status.text = "$toolName completed • ${rows.length()} row(s)"
+                                    }
+                                    "file" -> {
+                                        val file = File(payload.getString("path"))
+                                        if (file.extension.equals("gpkg", true)) importOgrDataset(file.absolutePath, file.name)
+                                        else showAdvancedOutputSave(file, toolName, "application/octet-stream")
+                                        status.text = "$toolName completed"
+                                    }
+                                    else -> message(payload.toString(2))
+                                }
+                            } catch (e: Exception) {
+                                status.text = "$toolName result could not be displayed"
+                                message("$toolName failed while reading its result:\n${e.message}")
+                            }
+                        }.onFailure {
+                            status.text = "$toolName failed"
+                            message("$toolName failed:\n${it.message}")
+                        }
+                    }
+                }.start()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showAdvancedOutputSave(file: File, label: String, mimeType: String) {
+        pendingRasterOutput = file
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = mimeType; putExtra(Intent.EXTRA_TITLE, file.name)
+        }, rasterSaveCode)
+    }
+
+    private fun startAdvancedFileTool(tool: String) {
+        pendingAdvancedFileTool = tool
+        val types = when (tool) {
+            "Excel To Table" -> arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel")
+            "CAD Conversion" -> arrayOf("application/dxf", "application/octet-stream")
+            else -> arrayOf("application/octet-stream")
+        }
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_MIME_TYPES, types)
+        }, advancedFileCode)
+    }
+
+    private fun runAdvancedFileTool(uri: Uri, tool: String) {
+        val name = displayName(uri)
+        status.text = "Reading $name…"; showToolProgress("$tool running")
+        Thread {
+            val result = runCatching {
+                val input = copyUriToCache(uri, name)
+                val extension = when (tool) {
+                    "Excel To Table" -> "csv"
+                    "CAD Conversion", "LAS/LAZ Processing" -> "gpkg"
+                    else -> "bin"
+                }
+                val output = File(cacheDir, "agis_${tool.replace(Regex("[^A-Za-z0-9]"), "_")}_${System.currentTimeMillis()}.$extension")
+                val opts = JSONObject().put("input_file", input.absolutePath)
+                    .put("driver", if (tool == "CAD Conversion") "DXF" else "LAS").put("operation", "inspect")
+                PythonEngine.advancedTool(this, tool, "", "", "", "", opts.toString(), output.absolutePath)
+            }
+            runOnUiThread {
+                hideToolProgress()
+                result.onSuccess { raw ->
+                    try {
+                        val payload = JSONObject(raw)
+                        when (payload.optString("kind")) {
+                            "file" -> {
+                                val output = File(payload.getString("path"))
+                                if (output.extension.equals("gpkg", true)) importOgrDataset(output.absolutePath, output.name)
+                                else showAdvancedOutputSave(output, tool, "text/csv")
+                                status.text = "$tool completed • ${payload.opt("rows") ?: "output ready"}"
+                            }
+                            "table" -> message(payload.toString(2))
+                            else -> message(payload.toString(2))
+                        }
+                    } catch (e: Exception) { message("$tool output error:\n${e.message}") }
+                }.onFailure { message("$tool failed:\n${it.message}"); status.text = "$tool failed" }
+            }
+        }.start()
+    }
+
     private fun dissolveLayer() {
         val fields = layers.getOrNull(active)?.features?.flatMap { it.attributes.keys }?.distinct().orEmpty()
         showVectorProcessingDialog("Dissolve", outputDefault = "Dissolve_Output",
