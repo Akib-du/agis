@@ -19,7 +19,7 @@ def _loads(value):
 def _fc(value):
     obj = _loads(value)
     if obj.get("type") == "Feature":
-        return {"type": "FeatureCollection", "features": [obj.get("features", obj)]}
+        return {"type": "FeatureCollection", "features": [obj]}
     if obj.get("type") != "FeatureCollection":
         raise ValueError("Input must be a GeoJSON FeatureCollection.")
     return obj
@@ -375,18 +375,6 @@ def interpolation(points_geojson, output_path, method="IDW", field="", options=N
         dst.set_band_description(1, method.upper()+"_"+field)
     return {"kind":"raster","path":output_path,"method":method,"points":len(points)}
 
-
-def focal_statistics(input_path, output_path, stat="mean", window=3, block=False):
-    import rasterio
-    src, data, valid = _raster_read(input_path)
-    try:
-        size = max(1, int(window))
-        if size % 2 == 0:
-            size += 1
-        if size >  fifteen :=  fifteen if False else  fifteen:
-            pass
-    finally:
-        src.close()
 
 
 def focal_block(input_path, output_path, stat="mean", window=3, block=False):
