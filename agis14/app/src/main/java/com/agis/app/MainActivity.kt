@@ -3948,6 +3948,7 @@ class MainActivity : Activity() {
         Triple("Spatial Analyst", "Focal Statistics", "Calculate moving-window raster statistics."),
         Triple("Spatial Analyst", "Block Statistics", "Aggregate raster cells into non-overlapping blocks."),
         Triple("Spatial Analyst", "Zonal Statistics", "Summarize raster cells within polygon zones."),
+        Triple("Spatial Analyst", "Weighted Overlay", "Combine two aligned rasters using percentage weights."),
         Triple("Spatial Analyst", "Raster Calculator", "Evaluate raster map algebra expressions."),
         Triple("Spatial Analyst", "Reclassify", "Reclassify raster values using histogram or manual breaks."),
         Triple("Spatial Analyst", "Clip Raster", "Clip raster by vector boundary or extent."),
@@ -4030,14 +4031,14 @@ class MainActivity : Activity() {
     private fun advancedProcessingDialog(toolName: String) {
         val rasterTools = setOf("Fill", "Flow Direction", "Flow Accumulation", "Watershed", "Stream Order",
             "Distance Accumulation", "Cost Distance", "Focal Statistics", "Block Statistics", "Viewshed",
-            "Line of Sight", "Zonal Statistics", "Raster To Point", "Raster To Polyline")
+            "Line of Sight", "Zonal Statistics", "Raster To Point", "Raster To Polyline", "Weighted Overlay")
         val networkTools = setOf("Route", "Closest Facility", "Service Area", "OD Cost Matrix", "Location-Allocation")
         val needsRaster = toolName in rasterTools
         val needsVector = toolName !in setOf("Fill", "Flow Direction", "Flow Accumulation", "Watershed",
             "Stream Order", "Distance Accumulation", "Cost Distance", "Focal Statistics",
             "Block Statistics", "Viewshed", "Line of Sight", "Raster To Point", "Raster To Polyline")
         val needsSecondVector = toolName in setOf("Closest Facility", "OD Cost Matrix", "Location-Allocation")
-        val needsSecondRaster = toolName == "Cost Distance"
+        val needsSecondRaster = toolName in setOf("Cost Distance", "Weighted Overlay")
         if (needsRaster && rasters.none { it.sourcePath.isNotBlank() && File(it.sourcePath).exists() }) {
             message("Load a readable source raster before running $toolName"); return
         }
@@ -4091,6 +4092,7 @@ class MainActivity : Activity() {
             "OD Cost Matrix" -> "cost_field=MINUTES"
             "Location-Allocation" -> "facilities=90.40,23.80|90.50,23.90; facility_count=1; cost_field=MINUTES"
             "Focal Statistics", "Block Statistics" -> "stat=mean; window=3"
+            "Weighted Overlay" -> "weight1=50; weight2=50 (percent; inputs must already share a scale)"
             "Stream Order" -> "stream_threshold=10"
             "IDW Interpolation" -> "method=IDW; cell_size=30 (projected) or 0.0003 (geographic); power=2; buffer=2 cells"
             "Kriging Interpolation" -> "method=kriging; cell_size=30 (projected) or 0.0003 (geographic); range=auto"
@@ -4143,6 +4145,18 @@ class MainActivity : Activity() {
                 parameters.text.toString().split(";").forEach { token ->
                     val p = token.trim(); val eq = p.indexOf('=')
                     if (eq > 0) opts.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim())
+                }
+                if (toolName == "Weighted Overlay") {
+                    val weightTokens = parameters.text.toString().split(";").mapNotNull { token ->
+                        val parts = token.trim().split("=", limit = 2)
+                        if (parts.size == 2 && parts[0].trim() in setOf("weight1", "weight2"))
+                            parts[0].trim() to (parts[1].trim().toDoubleOrNull() ?: Double.NaN)
+                        else null
+                    }
+                    if (weightTokens.any { !it.second.isFinite() || it.second < 0.0 } ||
+                        weightTokens.sumOf { it.second } <= 0.0) {
+                        message("Weighted Overlay weights must be non-negative and sum to more than zero"); return@setOnClickListener
+                    }
                 }
                 if (toolName == "Define Projection" && !opts.has("crs")) opts.put("crs", "EPSG:4326")
                 if (toolName in setOf("IDW Interpolation", "Kriging Interpolation", "Nearest Neighbor Interpolation") && !opts.has("crs")) {
