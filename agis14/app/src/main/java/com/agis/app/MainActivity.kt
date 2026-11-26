@@ -3978,15 +3978,21 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 updateRasterRampPreview(position); updateClassBreakPreview()
-                if ((position == 6 || position != raster.colorRamp) && hasRgbBands && renderer.selectedItemPosition == 0)
+                // Selecting a color ramp must use a color renderer, not RGB/grayscale.
+                if (hasRgbBands && (renderer.selectedItemPosition == 0 || renderer.selectedItemPosition == 2))
                     renderer.setSelection(1)
+                else if (!hasRgbBands && renderer.selectedItemPosition == 1)
+                    renderer.setSelection(0)
             }
         }
         panel.addView(smallButton("Customize color ramp…") {
             showCustomRampEditor(customRasterRampColors) { edited ->
                 customRasterRampColors = edited; ramp.setSelection(6)
                 updateRasterRampPreview(6); updateClassBreakPreview()
-                if (hasRgbBands && renderer.selectedItemPosition == 0) renderer.setSelection(1)
+                if (hasRgbBands && (renderer.selectedItemPosition == 0 || renderer.selectedItemPosition == 2))
+                    renderer.setSelection(1)
+                else if (!hasRgbBands && renderer.selectedItemPosition == 1)
+                    renderer.setSelection(0)
             }
         }, LinearLayout.LayoutParams(-1, dp(40)))
         reverse.setOnCheckedChangeListener { _, _ ->

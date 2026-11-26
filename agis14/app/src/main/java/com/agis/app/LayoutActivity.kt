@@ -510,39 +510,95 @@ class LayoutPage(context: android.content.Context, val items: MutableList<Layout
                     "Classic" -> { c.drawRect(e.x, e.y, e.x + e.w, e.y + e.h, line); c.drawLine(e.x, e.y + 34, e.x + e.w, e.y + 34, line) }
                 }
                 c.drawText(if (e.text.isBlank()) "Legend" else e.text, e.x + 8, e.y + 22, textPaint)
-                // Build the legend from the live layer snapshot, not placeholder labels.
-                val legendEntries = buildList {
-                    LayoutSession.rasters.filter { it.visible }.forEach { raster ->
-                        add(raster.name to (raster.customColorRamp.getOrNull(2) ?: "#8CA5B8"))
-                    }
-                    LayoutSession.vectors.filter { it.visible }.forEach { layer ->
-                        val style = layer.symbology
-                        val swatch = when (layer.geometryType.lowercase()) {
-                            "point", "multipoint" -> style.pointColor
-                            "linestring", "multilinestring" -> style.lineColor
-                            else -> style.fillColor
+                // Build renderer-aware legend rows from the live layer snapshot.
+                data class LegendRow(
+                    val title: String, val colors: List<Int>, val detail: String = "",
+                    val geometry: String = "", val labelDetail: String = ""
+                )
+                val legendRows = mutableListOf<LegendRow>()
+                LayoutSession.rasters.filter { it.visible }.forEach { raster ->
+                    val rampHex = when (raster.colorRamp) {
+                        1 -> listOf("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725")
+                        2 -> listOf("#2850A0", "#1E96BE", "#469650", "#BEAA5A", "#96643C", "#F5F5EB")
+                        3 -> listOf("#9E0142", "#D53E4F", "#F46D43", "#ABDDA4", "#66C2A5", "#3288BD")
+                        4 -> listOf("#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921")
+                        5 -> listOf("#000080", "#00FFFF", "#00FF00", "#FFFF00", "#800000")
+                        6 -> raster.customColorRamp
+                        else -> listOf("#000000", "#FFFFFF")
+                    }.let { if (raster.reverseRamp) it.reversed() else it }
+                        .mapNotNull { runCatching { Color.parseColor(it) }.getOrNull() }
+                        .ifEmpty { listOf(Color.BLACK, Color.WHITE) }
+                    if (raster.classifiedLegend && raster.classBreaks.isNotEmpty()) {
+                        raster.classBreaks.forEachIndexed { index, item ->
+                            val color = runCatching { Color.parseColor(item.color) }.getOrDefault(rampHex.getOrElse(index) { Color.GRAY })
+                            legendRows.add(LegendRow(
+                                raster.name, listOf(color),
+                                "${item.label}  ${String.format(Locale.US, "%.4f", item.minimum)} – ${String.format(Locale.US, "%.4f", item.maximum)}"
+                            ))
                         }
-                        add(layer.name to swatch)
+                    } else {
+                        val range = if (raster.rasterMin.isFinite() && raster.rasterMax.isFinite())
+                            "${String.format(Locale.US, "%.4f", raster.rasterMin)} – ${String.format(Locale.US, "%.4f", raster.rasterMax)}"
+                        else "Raster value range"
+                        legendRows.add(LegendRow(raster.name, rampHex, range))
                     }
                 }
-                val rowHeight = ((e.h - 42f) / legendEntries.size.coerceAtLeast(1)).coerceIn(18f, 30f)
-                legendEntries.forEachIndexed { i, entry ->
+                LayoutSession.vectors.filter { it.visible }.forEach { layer ->
+                    val style = layer.symbology
+                    val swatch = when (layer.geometryType.lowercase()) {
+                        "point", "multipoint" -> style.pointColor
+                        "linestring", "multilinestring" -> style.lineColor
+                        else -> style.fillColor
+                    }
+                    val color = runCatching { Color.parseColor(swatch) }.getOrDefault(Color.GRAY)
+                    val labelDetail = if (style.labelsEnabled && style.labelField.isNotBlank())
+                        "Labels: ${style.labelField}" else ""
+                    legendRows.add(LegendRow(layer.name, listOf(color), style.renderer.let {
+                        if (it > 0 && style.attributeField.isNotBlank()) "${style.attributeField} • ${style.classificationMethod}" else ""
+                    }, layer.geometryType.lowercase(), labelDetail))
+                }
+                val availableHeight = (e.h - 42f).coerceAtLeast(1f)
+                val rowHeight = (availableHeight / legendRows.size.coerceAtLeast(1)).coerceIn(18f, 42f)
+                val labelPaint = Paint(textPaint).apply { textSize = e.fontSize.coerceAtMost(15f) }
+                legendRows.forEachIndexed { i, entry ->
                     val yy = e.y + 42f + i * rowHeight
                     if (yy + rowHeight <= e.y + e.h + 1f) {
-                        c.drawRect(e.x + 10, yy + 3, e.x + 27, yy + rowHeight - 3, paint(entry.second))
-                        val labelPaint = Paint(textPaint).apply { textSize = e.fontSize.coerceAtMost(15f) }
+                        val swatchLeft = e.x + 10f
+                        val swatchRight = e.x + 29f
+                        val swatchTop = yy + 4f
+                        val swatchBottom = yy + rowHeight - 4f
+                        if (entry.colors.size > 1) {
+                            val shader = LinearGradient(swatchLeft, swatchTop, swatchRight, swatchBottom,
+                                entry.colors.toIntArray(), null, Shader.TileMode.CLAMP)
+                            c.drawRect(swatchLeft, swatchTop, swatchRight, swatchBottom,
+                                Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader })
+                        } else {
+                            val symbolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = entry.colors.firstOrNull() ?: Color.GRAY
+                                style = if (entry.geometry.contains("polygon")) Paint.Style.FILL else Paint.Style.STROKE
+                                strokeWidth = 3f
+                            }
+                            when {
+                                entry.geometry.contains("point") -> c.drawCircle((swatchLeft + swatchRight) / 2, (swatchTop + swatchBottom) / 2, 5f, symbolPaint.apply { style = Paint.Style.FILL })
+                                entry.geometry.contains("line") -> c.drawLine(swatchLeft, (swatchTop + swatchBottom) / 2, swatchRight, (swatchTop + swatchBottom) / 2, symbolPaint)
+                                else -> c.drawRect(swatchLeft, swatchTop, swatchRight, swatchBottom, symbolPaint)
+                            }
+                        }
                         val maxTextWidth = (e.w - 43f).coerceAtLeast(20f)
-                        val label = if (labelPaint.measureText(entry.first) > maxTextWidth) {
-                            var clipped = entry.first
-                            while (clipped.isNotEmpty() && labelPaint.measureText("$clipped…") > maxTextWidth) clipped = clipped.dropLast(1)
-                            "$clipped…"
-                        } else entry.first
-                        c.drawText(label, e.x + 35, yy + rowHeight * 0.72f, labelPaint)
+                        fun clipped(value: String): String {
+                            var result = value
+                            while (result.isNotEmpty() && labelPaint.measureText("$result…") > maxTextWidth) result = result.dropLast(1)
+                            return if (result == value) value else "$result…"
+                        }
+                        val title = clipped(entry.title)
+                        c.drawText(title, e.x + 35f, yy + min(rowHeight * 0.58f, 19f), labelPaint)
+                        val detail = listOf(entry.detail, entry.labelDetail).filter { it.isNotBlank() }.joinToString(" • ")
+                        if (detail.isNotBlank() && rowHeight >= 28f)
+                            c.drawText(clipped(detail), e.x + 35f, yy + rowHeight - 3f,
+                                Paint(labelPaint).apply { textSize = (labelPaint.textSize - 2f).coerceAtLeast(8f) })
                     }
                 }
-                if (legendEntries.isEmpty()) {
-                    c.drawText("No visible layers", e.x + 10, e.y + 55, textPaint)
-                }
+                if (legendRows.isEmpty()) c.drawText("No visible layers", e.x + 10, e.y + 55, textPaint)
             }
             "North Arrow" -> {
                 c.drawRect(e.x, e.y, e.x + e.w, e.y + e.h, if (e.style == "Simple") paint(e.fillColor) else line)
