@@ -325,4 +325,4 @@ jobs:
             agis14/app/build/outputs/apk/debug/app-debug.apk
             ${{ runner.temp }}/apk-native-check/native-dependency-report.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
